@@ -239,6 +239,15 @@ One command, and every archived run is browsable in your browser.
 
 It prints an address (`http://127.0.0.1:8000/`) and opens it. Pick a run on the left.
 
+Runs are listed newest first, each named by when it was made, with its length, seed, agent mix and
+switches beneath (`1,000 F · 1,000 C · 1,000 N` is fundamentalists, chartists and noise traders).
+Hovering a run shows its folder name, and the open run's heading keeps that name beside `Copy ID` and
+`Copy link` buttons; a run made from uncommitted code carries a flag, because its commit hash
+alone cannot rebuild it. A row of chips at the top of every page jumps to its sections
+and marks the one in view, and the metric tables sit behind a disclosure so the charts come first. In a
+window narrower than about 1,100 px the run list becomes a drawer behind a `Runs` button and the
+header scrolls away, so the results get the whole width.
+
 **Every traded market gets its own column.** A run configured with `assets = alpha, beta` is two
 markets, and the page reports both side by side rather than only the primary asset. That matters:
 on the demo two-asset run, alpha's excess kurtosis is 4.00 against beta's 0.17, and beta ends 970%
@@ -255,18 +264,27 @@ For the selected run the page shows:
 - **Market outcomes** — final price against the fundamental, mispricing, maximum drawdown, traded
   volume, mean bid–ask spread, and allocative efficiency.
 - **Cross-asset** (two or more markets only) — realised rolling return correlation against the
-  configured fundamental ρ, and the relative price ratio.
+  configured fundamental ρ (a dashed line with its own legend entry), and the relative price ratio.
+  The two values the panel was configured with, ρ and the rolling window, sit beside its heading as
+  chips; the tiles hold only what the run produced.
 - **Agents** — population size, strategy count, wealth Gini, and a per-strategy table of agent
   count, mean/median/s.d. final wealth, mean wealth change, mean trades, and mean traded volume,
-  with the final-wealth distribution drawn per strategy.
+  with the final-wealth distribution drawn per strategy. The table follows the `Strategies` selector:
+  one row per family (statistics pooled over the family's agents, not averaged across its rules) or
+  one per recorded rule, and a caption says which.
 - **Market story** — one figure of rows on a shared time axis, so a crash, the volume that came with
-  it and the spread that opened beside it read at one position, under one crosshair and one hover
-  label: price against fundamental, `ln(price / fundamental)`, log returns, rolling volatility with
+  it and the spread that opened beside it read at one position, under one crosshair, with the value
+  of every row at that step written in a column beside the figure instead of a tooltip over it —
+  formatted per row, one column per market, and marked when the step is inside a stress window: price
+  against fundamental, `ln(price / fundamental)`, log returns, rolling volatility with
   its stress threshold, drawdown, traded volume, and bid–ask spread. When the run archived a trade
   ledger it adds net order flow by strategy, and — for a run with a protagonist — his risky-weight and
   wealth-percentile rows. Colour identifies the
   market; the price row has a `Level | Indexed` switch so markets at different price levels share one
-  axis, and rows can be hidden with the chips above the figure. A `Raw | MA 5 | MA 20 | MA 50`
+  axis, and rows can be hidden with the chips above the figure. A `Flow window` switch sums net order
+  flow over 1, 10 or 50 steps, so bursts of buying and selling read as pressure over time; each
+  window is summed once on the server, so totals and the zero-sum identity stay exact. The controls
+  stay in view while you scroll the figure on a large enough screen. A `Raw | MA 5 | MA 20 | MA 50`
   switch smooths the price line: the raw price steps back to a faint line beneath a bold moving
   average, and a second switch picks its kind. **Simple** is the trailing average the model's
   chartists read; **exponential** weights recent prices more and never drops one abruptly; **centred**
@@ -294,20 +312,27 @@ For the selected run the page shows:
   opinion, wealth change, or loss aversion λ, with strategy family as marker shape and the
   protagonist ringed. Opinions that cluster in space mean the neighbourhood is shaping them.
 - **Distribution and dependence** — the return distribution against a fitted Gaussian, and the
-  autocorrelation of raw, absolute, and squared returns; the autocorrelation panel switches between
-  raw, |r|, and r².
+  autocorrelation of raw, absolute, and squared returns, drawn as stems against the 95% band for no
+  autocorrelation; the autocorrelation panel switches between raw, |r|, and r².
 
 The `Phase` and `Price column` selectors at the top re-run the diagnostics on a different window or a
 different price series, the same way `--phase` and `--price-column` do on the command line. The
 `Strategies` selector draws the four chartist rules as one family (the default) or apart, in every
-view that groups agents. A strategy keeps its colour in every run and every chart: colour follows
+view that groups agents, the agent table included. A strategy keeps its colour in every run and every chart: colour follows
 the family, never its place in a list.
 
-Five things are worth knowing:
+Six things are worth knowing:
 
+- **The address records the view.** The run, cohort or study, and the settings of its charts (phase,
+  price column, strategy grouping, stress definition, market, scale, smoothing, flow window, hidden
+  rows), are kept in the address after the `#`. A reload, a bookmark or a pasted link reopens the
+  same view, Back and Forward move between the runs you opened, and `Copy link` copies it — so a
+  figure in the thesis can cite the exact view it came from.
 - **Every new chart has a table and a CSV.** The `Table` and `CSV` buttons under a chart show and
   download the numbers it plots, so a figure can be cited as data. The download happens in your
-  browser; the dashboard still writes nothing to `data/`, and it has no image export.
+  browser; the dashboard still writes nothing to `data/`, and it has no image export. A table wider
+  than its panel keeps its first column in view, fades at the edge that has more to scroll to, and
+  can be scrolled from the keyboard.
 - **It is read-only.** The dashboard never simulates and never writes to `data/`, so it is safe to
   leave open while a long experiment is running.
 - **The numbers are the exported numbers.** Every statistic is recomputed by the same
@@ -349,12 +374,17 @@ For the selected cohort the page shows:
   borderline cut-offs that judged it (`CoV 0.083 · ≤ 0.100 · ≤ 0.250 · Pass`), grouped by category,
   with a count of verdicts and the seed count on top; the hypothesis and the interpretation are on
   hover. A reader who disagrees with a threshold can see the number. Below the minimum replication
-  count every verdict reads `N/A` and the strip says how many more seeds are needed — a dispersion
-  estimate from three draws would be spurious.
+  count (five seeds) the table gives way to one notice that says how many more seeds are needed and
+  the `replicate` command to run — a dispersion estimate from three draws would be spurious, and a
+  table of `N/A` rows says nothing a sentence does not.
 - **Stylised facts across seeds** — each fact as a reproduction rate with its denominator
-  (`2 of 3 runs`), per condition and per market. This is what replaces a single run's verdict.
+  (`4 of 5 runs`), per condition and per market. This is what replaces a single run's verdict. A
+  condition with fewer than five seeds shows the count alone (`1 of 1`), with no percentage and no
+  verdict colour: a rate from so few runs is one draw, not a result.
 - **Condition comparison** — one column per condition, each cell the cross-seed mean with its 95%
-  confidence interval, coefficient of variation, and seed count.
+  confidence interval, coefficient of variation, and seed count. A condition with one seed shows no
+  interval or coefficient of variation, because one draw has no spread to estimate (the exported
+  CSV leaves those cells blank rather than writing a zero).
 - **Price histories across seeds** — each condition's median price path and the band its seeds stay
   inside, as indexed price or as `ln(price / fundamental)` (which removes the fact that each seed has
   its own fundamental). With fewer than ten seeds the band is the full range, with ten or more the
@@ -453,7 +483,7 @@ the same configuration across many seeds:
 .venv/bin/python -m abm_analysis replicate \
   --base-config config/simulation.cfg \
   --simulator build/release/simulate \
-  --seeds 1:30
+  --seeds 100:163
 ```
 
 Seeds run in parallel across CPU cores; pass `--jobs 1` for sequential execution with the live
@@ -464,13 +494,20 @@ plus the cross-seed tables in `robustness_reports/latest_seed_robustness/`:
 
 | File | Contents |
 | --- | --- |
-| `robustness_verdicts.csv` | Pass / borderline / fail per criterion, against fixed, literature-anchored thresholds. |
-| `seed_robustness_summary.csv` | Stylised-fact success rates and metric dispersion across seeds. |
-| `cross_seed_distribution_tests.csv` | k-sample tests that every seed drew from one return distribution. |
-| `pairwise_ks_log_returns.csv` | Kolmogorov–Smirnov comparison of each seed pair. |
-| `adf_stationarity_by_seed.csv` | Augmented Dickey–Fuller stationarity, per seed. |
+| `robustness_verdicts.csv` | Pass / borderline / fail per criterion and market, against fixed, literature-anchored thresholds. |
+| `seed_robustness_summary.csv` | Stylised-fact success rates and metric dispersion across seeds, with Student-t 95% intervals. |
+| `cross_seed_distribution_tests.csv` | k-sample tests that every seed drew from one return distribution: block-permutation p-values, with the asymptotic ones beside them. |
+| `pairwise_ks_log_returns.csv` | Kolmogorov–Smirnov comparison of each seed pair, with a block-permutation p-value. |
+| `stationarity_by_seed.csv` | Augmented Dickey–Fuller and KPSS stationarity, and their joint conclusion, per seed. |
 | `seed_convergence.csv` | Running statistics against seed count — how many seeds were enough. |
-| `stylised_fact_diagnostics.csv`, `runs_index.csv` | The per-run diagnostics and run inventory the rest is built from. |
+| `stylised_fact_diagnostics.csv`, `runs_index.csv` | The per-run, per-market diagnostics and run inventory the rest is built from. |
+
+Every traded market is assessed, and every cross-seed table carries `condition_id` and `asset`
+columns: seeds are compared within one condition on one market, never across them. The
+distribution tests assume independent returns, which volatility clustering violates, so their
+judged p-values come from a seeded block permutation instead; the asymptotic p-values are kept
+for comparison. A seed counts as stationary only when ADF rejects a unit root and KPSS does not
+reject stationarity.
 
 Rows are labelled by seed rather than by the long reproducible run id, so a table can be read
 without decoding folder names. Every run in the batch is also browsable in the dashboard.

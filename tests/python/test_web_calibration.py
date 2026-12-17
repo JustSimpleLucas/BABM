@@ -174,9 +174,30 @@ def test_payload_decomposition_matches_the_statistics_module(study_dir: Path) ->
 
 
 def test_a_study_with_no_zero_penalty_trial_says_so(study_dir: Path) -> None:
-    notes = build_calibration_view(study_dir, "x")["notes"]
+    cautions = build_calibration_view(study_dir, "x")["cautions"]
 
-    assert any("No search trial reproduced all three stylised facts" in note for note in notes)
+    assert any("No search trial reproduced all three stylised facts" in note for note in cautions)
+
+
+def test_the_floor_is_the_first_caution_and_the_snapshot_warning_is_always_given(
+    study_dir: Path,
+) -> None:
+    """The floor is the headline finding, so it leads; every study is a snapshot."""
+
+    cautions = build_calibration_view(study_dir, "x")["cautions"]
+
+    assert "No search trial reproduced all three stylised facts" in cautions[0]
+    assert "snapshot of a search against one version of the simulator" in cautions[-1]
+
+
+def test_background_notes_stay_out_of_the_cautions(tmp_path: Path) -> None:
+    study_dir = tmp_path / STUDY_NAME
+    write_synthetic_calibration_study(study_dir, failed_trials=4)
+
+    view = build_calibration_view(study_dir, "x")
+
+    assert not any("failed" in caution for caution in view["cautions"])
+    assert any("4 search trial(s) failed" in note for note in view["notes"])
 
 
 def test_a_study_whose_score_is_not_distance_plus_penalty_is_flagged_not_drawn(
@@ -191,7 +212,9 @@ def test_a_study_whose_score_is_not_distance_plus_penalty_is_flagged_not_drawn(
 
     assert view["decomposition"]["available"] is False
     assert view["decomposition"]["identity_holds"] is False
-    assert any("not market distance plus stylised-fact penalty" in note for note in view["notes"])
+    assert any(
+        "not market distance plus stylised-fact penalty" in note for note in view["cautions"]
+    )
     # The running best does not depend on the decomposition and must still draw.
     assert view["progress"]["available"] is True
 
@@ -205,7 +228,7 @@ def test_a_study_without_recorded_weights_falls_back_and_says_so(tmp_path: Path)
     assert view["decomposition"]["weights_recorded"] is False
     assert view["decomposition"]["penalty_per_fact"] == pytest.approx(0.75)
     assert {"label": "Score weights", "value": "library defaults assumed"} in view["chips"]
-    assert any("did not record its score weights" in note for note in view["notes"])
+    assert any("did not record its score weights" in note for note in view["cautions"])
 
 
 def test_a_study_still_being_written_opens_with_what_it_has(tmp_path: Path) -> None:

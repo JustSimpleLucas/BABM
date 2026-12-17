@@ -220,7 +220,6 @@ def build_cohort_view(
         resolved,
         phase=phase,
         price_column=price_column,
-        per_asset=True,
     )
 
     assets = _asset_names(computed.seed_robustness)
@@ -509,7 +508,15 @@ def _build_success_rates(
     conditions: list[_Condition],
     assets: list[str],
 ) -> list[dict[str, Any]]:
-    """Build the per-fact reproduction rates that replace single-seed verdicts."""
+    """Build the per-fact reproduction rates that replace single-seed verdicts.
+
+    A rate is a verdict only when it rests on enough seeds. One run "reproduces" a
+    fact 0% or 100% of the time, and 100% of one run reads like a result when it is
+    a single draw. A condition with fewer seeds than the verdict tables need
+    (``MINIMUM_SEEDS_FOR_VERDICTS``, the same gate they use) therefore keeps its
+    count — how many of how many runs — but is marked ``sufficient: false`` and
+    classed ``unavailable``, so the page shows the count and no colour.
+    """
 
     columns = _condition_columns_present(summary)
     facts: list[dict[str, Any]] = []
@@ -521,11 +528,15 @@ def _build_success_rates(
                 row = _summary_row(summary, condition, asset, columns)
                 rate = numeric_or_none(None if row is None else row.get(column))
                 run_count = 0 if row is None else int(row.get("run_count", 0) or 0)
+                seed_count = 0 if row is None else int(row.get("seed_count", 0) or 0)
+                sufficient = seed_count >= MINIMUM_SEEDS_FOR_VERDICTS
                 per_condition[condition.condition_id] = {
                     "rate": rate,
                     "runs": run_count,
+                    "seeds": seed_count,
                     "successes": None if rate is None else int(round(rate * run_count)),
-                    "verdict": _rate_verdict(rate),
+                    "sufficient": sufficient,
+                    "verdict": _rate_verdict(rate) if sufficient else "unavailable",
                 }
             per_asset[asset] = per_condition
         facts.append({"fact": fact, "expectation": expectation, "assets": per_asset})
@@ -1048,11 +1059,16 @@ def _build_notes(
             "Every run in this cohort shares one seed, so the dispersion statistics "
             "describe nothing and the verdicts read as unavailable."
         )
-    if len(conditions) > 1:
+    if len(conditions) > 1 or len(assets) > 1:
         notes.append(
-            "Robustness verdicts are evaluated over the whole cohort. With more than "
-            "one condition selected, a dispersion criterion reflects the contrast "
-            "between conditions as well as the spread within them."
+            "Robustness verdicts are evaluated separately for each condition and "
+            "market: the distribution, stationarity and precision tests compare "
+            "seeds of one condition on one market, never across them."
         )
+    notes.append(
+        "Distribution-test p-values come from a block permutation that allows "
+        "for clustered volatility; the asymptotic p-values, which assume "
+        "independent returns, are kept in the exported tables for comparison."
+    )
     notes.append("Verdicts are screening diagnostics, not causal claims.")
     return notes

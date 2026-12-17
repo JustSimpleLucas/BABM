@@ -13,8 +13,8 @@ making. It has three parts:
 
 | Item | Value |
 | --- | --- |
-| Model version described | Commit `522c141` plus the uncommitted working-tree changes of 4 October 2026 (CPT certainty-equivalent correction; forecast horizons). Model version `0.1.0`, configuration schema version 9. Runs record `git_dirty = true` until these changes are committed. |
-| Reference configuration | `config/simulation.cfg` as of 4 October 2026, seed 1232. Numbers quoted for "the reference run" come from this file. Population facts are fixed at initialisation and do not depend on run length. |
+| Model version described | Commit `3ca6094` (4 October 2026: CPT certainty-equivalent correction; forecast horizons). Model version `0.1.0`, configuration schema version 9. Later commits leave the model's behaviour unchanged: `9572dde` moves `OrderPricing` from `src/Utility/` to `src/OrderBook/`, and the analysis-layer and dashboard changes that follow, through 9 October 2026, alter how runs are tested and reported (Observation, II.x.a), not how they are generated. |
+| Reference configuration | `config/simulation.cfg` at commit `3ca6094`, seed 1232: 100 fundamentalists, 100 chartists and 100 noise traders, $T=100$. Numbers quoted for "the reference run" come from that file; the working copy has since been edited for experiments, so recover it with `git show 3ca6094:config/simulation.cfg`. Population facts are fixed at initialisation and do not depend on run length. |
 | Full equations | `docs/formalism.tex`, cited below as "formalism §n" |
 | Every parameter, unit and range | `docs/config_reference.md` (generated from the code) |
 | Rationale for shipped values | `docs/config_guide.md` |
@@ -819,13 +819,33 @@ computes:
   Jarque–Bera and excess kurtosis (Jarque & Bera, 1980); ARCH-LM at lags 10 and 20
   (Engle, 1982); GARCH(1,1) persistence (Bollerslev, 1986); autocorrelation of
   raw, absolute and squared returns; drawdown, volume, spread, allocative
-  efficiency and the wealth Gini. Tests use a 5% significance level.
+  efficiency and the wealth Gini. Tests use a 5% significance level. Each of the
+  three stylised facts also gets a verdict (`supported`, `partial`, `not-supported`
+  or `unavailable`) decided from the test results, not from the wording of its
+  conclusion. Fat tails need positive excess kurtosis *and* a Jarque–Bera rejection
+  (Cont, 2001); a rejection with non-positive excess kurtosis is reported as not
+  fat-tailed, because Jarque–Bera also rejects skewed and thin-tailed returns.
 - **stress regimes:** the split described in I.ii.c, applied identically to
   simulated and empirical series.
 - **across seeds:** stylised-fact reproduction rates, coefficients of variation,
-  pairwise and k-sample distribution tests, ADF stationarity, and seed convergence
+  pairwise and k-sample distribution tests, stationarity, and seed convergence
   (Law, 2015), each turned into a pass / borderline / fail verdict against fixed
-  thresholds.
+  thresholds. Every cross-seed statistic is computed within one experimental
+  condition on one market and never pools conditions or markets. Distribution-test
+  p-values come from a block permutation (each seed's returns cut into ten
+  non-overlapping blocks, the batch-means design of Schmeiser, 1982), because clustered
+  returns make the independence-based K-S and Anderson–Darling p-values over-reject
+  (Chicheportiche & Bouchaud, 2011); the asymptotic p-values are kept for comparison.
+  Under strongly persistent volatility the permutation reduces but does not remove the
+  excess rejections of the Anderson–Darling and Brown–Forsythe tests (7.5–10% at a
+  nominal 5% for GARCH persistence 0.97, against 86–99% for the asymptotic p-values),
+  so their rejections are screening evidence. A seed is counted as stationary
+  only when the ADF test rejects a unit root and the KPSS test (Kwiatkowski et al.,
+  1992) does not reject stationarity. Confidence intervals use the Student-t
+  critical value with $n-1$ degrees of freedom. Verdicts and reproduction rates
+  need at least five seeds per condition and market, and a single run's standard
+  deviation, interval and coefficient of variation are undefined (exported
+  blank), not zero.
 - **against benchmarks:** the two-sample Kolmogorov–Smirnov statistic, normalised
   Wasserstein distance, errors at the 1, 5, 95 and 99% quantiles, and the RMSE
   between autocorrelation functions over 30 lags.
@@ -1366,9 +1386,10 @@ rejected, and constraints that span several keys are checked.
   - the portfolio optimiser, each strategy, the risk controls, configuration
     parsing and validation, and the output schema;
   - complete simulation runs.
-- **Python:** 207 test functions, including a cross-language test that the C++ CSV columns,
-  the Python required columns and the database columns agree, and tests of the
-  repository structure.
+- **Python:** 374 test functions (9 October 2026), including a cross-language test that the
+  C++ CSV columns, the Python required columns and the database columns agree, tests of
+  the repository structure, and tests that the block-permutation statistics equal
+  SciPy's and that cross-seed tests never pool two markets.
 - **Regression baselines.** For a fixed configuration and seed, the output's SHA-256
   hash reproduces bit for bit. Deliberate behaviour changes are documented with
   before-and-after evidence in `docs/baselines.md` — for example, a forecast horizon
@@ -1380,10 +1401,18 @@ rejected, and constraints that span several keys are checked.
   - *Mechanism contrasts.* The mechanism switches (CPT, heterogeneity, social
     influence, short selling) and the population mix are encoded in the run id, and
     the dashboard compares them as conditions across seeds.
-  - *Seed robustness.* Verdicts use fixed thresholds: a coefficient of variation of
-    at most 0.10 passes and at most 0.25 is borderline; a stylised-fact success rate
-    of at least 80% passes and at least 60% is borderline. Verdicts require at least
-    5 seeds.
+  - *Seed robustness.* Verdicts use fixed thresholds, judged separately for each
+    condition and market: a coefficient of variation of at most 0.10 passes and at
+    most 0.25 is borderline; a stylised-fact success rate of at least 80% passes and
+    at least 60% is borderline; a k-sample distribution test passes when its
+    block-permutation p-value is at least 0.05 and is borderline down to 0.01; at
+    least 75% of seed pairs indistinguishable under pairwise K-S passes and 50% is
+    borderline; at least 90% of seeds stationary (ADF and KPSS agreeing) passes and
+    75% is borderline; and a relative 95% confidence-interval half-width of at most
+    0.10 passes and at most 0.20 is borderline. These are named constants in
+    `statistics/robustness_verdicts.py`, which a calibration study may override
+    through `config/calibration/calibration_settings.json` (the shipped file repeats
+    them). Verdicts require at least 5 seeds.
 
 ---
 

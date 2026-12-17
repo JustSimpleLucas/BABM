@@ -14,8 +14,16 @@ as explicit modelling choices where it does not:
   reproduce each fact from Cont (2001, Quantitative Finance 1); the 80%
   cut-off is an explicit modelling choice, not an empirical constant.
 - Distribution-equality and stationarity rules reuse the project-wide 5%
-  significance convention (see ``abm_analysis.statistics.diagnostics``), with the
-  Dickey-Fuller unit-root framework from Dickey & Fuller (1979, JASA 74).
+  significance convention (see ``abm_analysis.statistics.diagnostics``). The
+  distribution tests are judged on block-permutation p-values, which allow for
+  the serial dependence of returns (``abm_analysis.statistics.block_permutation``).
+  Stationarity is confirmed jointly by the Dickey-Fuller unit-root test
+  (Dickey & Fuller, 1979, JASA 74) and the KPSS stationarity test
+  (Kwiatkowski et al., 1992, J. Econometrics 54).
+
+Each call judges one stratum, a single (condition, asset) cell of the
+experiment; ``abm_analysis.statistics.stratified_robustness`` evaluates every
+stratum and labels its rows.
 
 Verdicts are diagnostic summaries: a "fail" flags a criterion for inspection
 (for example, excess kurtosis is legitimately dispersed across seeds in
@@ -59,9 +67,11 @@ SUCCESS_RATE_BORDERLINE_THRESHOLD = 0.60
 
 # --- Distributional stability (pairwise K-S share) ---------------------------
 # Under the null that all seeds share one distribution, the expected share of
-# non-rejections at the 5% level is 0.95. The pass threshold is relaxed to
-# 0.75 because the pairwise tests share samples (positive dependence) and
-# long series give the K-S test power against negligible differences.
+# non-rejections at the 5% level is 0.95. The pairwise p-values are calibrated
+# by block permutation, so serial dependence no longer inflates rejections;
+# the pass threshold is still relaxed to 0.75 because the pairwise tests share
+# samples (positive dependence between pairs) and long series give the K-S
+# test power against economically negligible differences.
 KS_INSIGNIFICANT_SHARE_PASS_THRESHOLD = 0.75
 KS_INSIGNIFICANT_SHARE_BORDERLINE_THRESHOLD = 0.50
 
@@ -71,11 +81,13 @@ KS_INSIGNIFICANT_SHARE_BORDERLINE_THRESHOLD = 0.50
 STRONG_REJECTION_P_VALUE = 0.01
 
 # --- Stationarity across seeds ------------------------------------------------
-# The ADF unit-root null should be rejected for essentially every seed when
-# log returns are stationary; occasional non-rejections are expected from
-# finite-sample power, hence the 90%/75% bands.
-ADF_REJECTION_RATE_PASS_THRESHOLD = 0.90
-ADF_REJECTION_RATE_BORDERLINE_THRESHOLD = 0.75
+# A seed is confirmed stationary when ADF rejects a unit root and KPSS does not
+# reject stationarity. For stationary returns ADF rejects for essentially every
+# seed, while KPSS falsely rejects about 5% of seeds at the 5% level, so the
+# expected confirmed share is about 0.95; the 90%/75% bands leave room for
+# that size and for finite-sample power.
+STATIONARITY_RATE_PASS_THRESHOLD = 0.90
+STATIONARITY_RATE_BORDERLINE_THRESHOLD = 0.75
 
 # --- Ensemble precision at the achieved replication count --------------------
 # The 95% CI half-width of the ensemble mean, relative to that mean, follows
@@ -113,11 +125,20 @@ class VerdictThresholds:
     ks_insignificant_share_pass: float = KS_INSIGNIFICANT_SHARE_PASS_THRESHOLD
     ks_insignificant_share_borderline: float = KS_INSIGNIFICANT_SHARE_BORDERLINE_THRESHOLD
     strong_rejection_p_value: float = STRONG_REJECTION_P_VALUE
-    adf_rejection_rate_pass: float = ADF_REJECTION_RATE_PASS_THRESHOLD
-    adf_rejection_rate_borderline: float = ADF_REJECTION_RATE_BORDERLINE_THRESHOLD
+    stationarity_rate_pass: float = STATIONARITY_RATE_PASS_THRESHOLD
+    stationarity_rate_borderline: float = STATIONARITY_RATE_BORDERLINE_THRESHOLD
     relative_ci_half_width_pass: float = RELATIVE_CI_HALF_WIDTH_PASS_THRESHOLD
     relative_ci_half_width_borderline: float = RELATIVE_CI_HALF_WIDTH_BORDERLINE_THRESHOLD
     minimum_seeds_for_verdicts: int = MINIMUM_SEEDS_FOR_VERDICTS
+
+
+# Threshold names used before stationarity was judged by ADF and KPSS jointly.
+# Settings files written then still load: each old name sets the field that
+# replaced it, and the band values carry over unchanged.
+LEGACY_THRESHOLD_NAMES = {
+    "adf_rejection_rate_pass": "stationarity_rate_pass",
+    "adf_rejection_rate_borderline": "stationarity_rate_borderline",
+}
 
 
 METRIC_DISPLAY_NAMES = {
@@ -144,36 +165,60 @@ _SUCCESS_RATE_CRITERIA = (
 def build_robustness_verdicts(
     seed_summary: pd.DataFrame,
     distribution_tests: pd.DataFrame,
-    ks_summary: dict[str, float],
-    adf_summary: dict[str, float],
+    ks_summary: dict[str, object],
+    stationarity_summary: dict[str, float],
     convergence_table: pd.DataFrame,
     *,
     seed_count: int,
     thresholds: VerdictThresholds | None = None,
 ) -> pd.DataFrame:
-    """Evaluate every robustness criterion into a verdict table.
+    """Evaluate every robustness criterion of one stratum into a verdict table.
 
-    Returns one row per criterion with columns ``criterion, category,
-    hypothesis, metric_value, metric_display, threshold_description, verdict,
-    interpretation`` plus the rule in structured form — ``statistic,
-    value_format, comparison, pass_threshold, borderline_threshold,
-    sample_size, sample_unit`` — so an interface can print the value beside
-    the cut-offs that judged it instead of quoting the prose. Verdicts are
-    ``pass``, ``borderline``, ``fail``, or ``not_available``. When fewer than the minimum replication count seeds
-    completed, every verdict is ``not_available`` because dispersion and rate
-    estimates from so few replications would be spurious. ``thresholds``
-    defaults to the literature-backed module constants.
+    Args:
+        seed_summary: The stratum's row of ``build_seed_robustness_summary``
+            (at most one row; an empty frame yields unavailable verdicts).
+        distribution_tests: The stratum's k-sample test table.
+        ks_summary: ``summarise_pairwise_ks`` of the stratum's pairwise table.
+        stationarity_summary: ``summarise_stationarity`` of the stratum.
+        convergence_table: The stratum's seed-convergence table.
+        seed_count: Distinct seeds in the stratum.
+        thresholds: Decision rules; defaults to the literature-backed module
+            constants.
+
+    Returns:
+        One row per criterion with columns ``criterion, category, hypothesis,
+        metric_value, metric_display, threshold_description, verdict,
+        interpretation`` plus the rule in structured form — ``statistic,
+        value_format, comparison, pass_threshold, borderline_threshold,
+        sample_size, sample_unit`` — so an interface can print the value
+        beside the cut-offs that judged it instead of quoting the prose.
+        Verdicts are ``pass``, ``borderline``, ``fail``, or
+        ``not_available``. When fewer than the minimum replication count
+        seeds completed, every verdict is ``not_available`` because dispersion
+        and rate estimates from so few replications would be spurious.
+
+    Raises:
+        ValueError: If ``seed_summary`` holds more than one stratum. Judging
+            several strata in one call would mix conditions or markets in the
+            distribution tests; ``build_stratified_robustness`` exists for
+            that case.
     """
 
+    if len(seed_summary) > 1:
+        raise ValueError(
+            "build_robustness_verdicts judges one stratum; use "
+            "build_stratified_robustness for several conditions or assets."
+        )
     resolved = thresholds if thresholds is not None else VerdictThresholds()
+    summary_row = seed_summary.iloc[0] if not seed_summary.empty else pd.Series(dtype=object)
     rows: list[dict[str, object]] = []
     too_few_seeds = seed_count < resolved.minimum_seeds_for_verdicts
 
-    rows.extend(_cov_verdict_rows(seed_summary, resolved))
-    rows.extend(_success_rate_verdict_rows(seed_summary, resolved))
+    rows.extend(_cov_verdict_rows(summary_row, resolved))
+    rows.extend(_success_rate_verdict_rows(summary_row, resolved))
     rows.append(_ks_share_verdict_row(ks_summary, resolved))
     rows.extend(_distribution_test_verdict_rows(distribution_tests, resolved))
-    rows.append(_adf_verdict_row(adf_summary, resolved))
+    rows.append(_stationarity_verdict_row(stationarity_summary, resolved))
     rows.extend(_relative_ci_verdict_rows(convergence_table, seed_count, resolved))
 
     if too_few_seeds:
@@ -186,6 +231,20 @@ def build_robustness_verdicts(
                 "this criterion."
             )
     return pd.DataFrame(rows)
+
+
+def verdict_scope_prefix(condition_id: str, index: int) -> str:
+    """Return the ``Condition N`` label naming one stratum in verdict criteria.
+
+    The number is taken from the summary table's ``condition_id`` so a verdict
+    row and its summary row name the stratum identically; ``index`` is the
+    fallback when the identifier is not of the ``condition_<n>`` form.
+    """
+
+    suffix = str(condition_id or "").removeprefix("condition_")
+    if suffix != str(condition_id or "") and suffix.isdigit():
+        return f"Condition {suffix}"
+    return f"Condition {index}"
 
 
 def verdict_rows_for_display(verdicts: pd.DataFrame) -> list[dict[str, str]]:
@@ -257,7 +316,7 @@ def _rule_fields(
 
 
 def _cov_verdict_rows(
-    seed_summary: pd.DataFrame,
+    summary_row: pd.Series,
     thresholds: VerdictThresholds,
 ) -> list[dict[str, object]]:
     threshold_description = (
@@ -266,37 +325,36 @@ def _cov_verdict_rows(
     )
     rule = _rule_fields("CoV", "ratio", "<=", thresholds.cov_pass, thresholds.cov_borderline)
     rows: list[dict[str, object]] = []
-    for condition_prefix, summary_row in _condition_rows(seed_summary):
-        for metric in COV_VERDICT_METRICS:
-            display_name = METRIC_DISPLAY_NAMES.get(metric, metric)
-            value = _finite_or_none(summary_row.get(f"{metric}_coefficient_of_variation"))
-            verdict = _threshold_verdict(
-                value,
-                pass_below=thresholds.cov_pass,
-                borderline_below=thresholds.cov_borderline,
-            )
-            rows.append(
-                {
-                    "criterion": f"{condition_prefix}{display_name} stability (CoV)",
-                    "category": "metric_stability",
-                    "hypothesis": (
-                        f"{display_name} varies little across random seeds: the "
-                        "coefficient of variation (cross-seed std / |mean|) stays "
-                        "within the relative-error target."
-                    ),
-                    "metric_value": value if value is not None else np.nan,
-                    "metric_display": _format_value(value, "CoV = {:.3f}"),
-                    "threshold_description": threshold_description,
-                    "verdict": verdict,
-                    "interpretation": _cov_interpretation(display_name, value, verdict),
-                    **rule,
-                }
-            )
+    for metric in COV_VERDICT_METRICS:
+        display_name = METRIC_DISPLAY_NAMES.get(metric, metric)
+        value = _finite_or_none(summary_row.get(f"{metric}_coefficient_of_variation"))
+        verdict = _threshold_verdict(
+            value,
+            pass_below=thresholds.cov_pass,
+            borderline_below=thresholds.cov_borderline,
+        )
+        rows.append(
+            {
+                "criterion": f"{display_name} stability (CoV)",
+                "category": "metric_stability",
+                "hypothesis": (
+                    f"{display_name} varies little across random seeds: the "
+                    "coefficient of variation (cross-seed std / |mean|) stays "
+                    "within the relative-error target."
+                ),
+                "metric_value": value if value is not None else np.nan,
+                "metric_display": _format_value(value, "CoV = {:.3f}"),
+                "threshold_description": threshold_description,
+                "verdict": verdict,
+                "interpretation": _cov_interpretation(display_name, value, verdict),
+                **rule,
+            }
+        )
     return rows
 
 
 def _success_rate_verdict_rows(
-    seed_summary: pd.DataFrame,
+    summary_row: pd.Series,
     thresholds: VerdictThresholds,
 ) -> list[dict[str, object]]:
     threshold_description = (
@@ -311,36 +369,35 @@ def _success_rate_verdict_rows(
         thresholds.success_rate_borderline,
     )
     rows: list[dict[str, object]] = []
-    for condition_prefix, summary_row in _condition_rows(seed_summary):
-        for column, fact_name in _SUCCESS_RATE_CRITERIA:
-            value = _finite_or_none(summary_row.get(column))
-            verdict = _threshold_verdict(
-                value,
-                pass_above=thresholds.success_rate_pass,
-                borderline_above=thresholds.success_rate_borderline,
-            )
-            rows.append(
-                {
-                    "criterion": f"{condition_prefix}{fact_name} reproducibility",
-                    "category": "stylised_fact_reproducibility",
-                    "hypothesis": (
-                        f"The stylised fact '{fact_name}' is reproduced by a strong "
-                        "majority of seeds, so it reflects the model rather than a "
-                        "particular random draw."
-                    ),
-                    "metric_value": value if value is not None else np.nan,
-                    "metric_display": _format_value(value, "success rate = {:.0%}"),
-                    "threshold_description": threshold_description,
-                    "verdict": verdict,
-                    "interpretation": _success_rate_interpretation(fact_name, value, verdict),
-                    **rule,
-                }
-            )
+    for column, fact_name in _SUCCESS_RATE_CRITERIA:
+        value = _finite_or_none(summary_row.get(column))
+        verdict = _threshold_verdict(
+            value,
+            pass_above=thresholds.success_rate_pass,
+            borderline_above=thresholds.success_rate_borderline,
+        )
+        rows.append(
+            {
+                "criterion": f"{fact_name} reproducibility",
+                "category": "stylised_fact_reproducibility",
+                "hypothesis": (
+                    f"The stylised fact '{fact_name}' is reproduced by a strong "
+                    "majority of seeds, so it reflects the model rather than a "
+                    "particular random draw."
+                ),
+                "metric_value": value if value is not None else np.nan,
+                "metric_display": _format_value(value, "success rate = {:.0%}"),
+                "threshold_description": threshold_description,
+                "verdict": verdict,
+                "interpretation": _success_rate_interpretation(fact_name, value, verdict),
+                **rule,
+            }
+        )
     return rows
 
 
 def _ks_share_verdict_row(
-    ks_summary: dict[str, float],
+    ks_summary: dict[str, object],
     thresholds: VerdictThresholds,
 ) -> dict[str, object]:
     value = _finite_or_none(ks_summary.get("insignificant_share"))
@@ -374,7 +431,8 @@ def _ks_share_verdict_row(
         "category": "distributional_stability",
         "hypothesis": (
             "Log-return distributions from different seeds are pairwise "
-            "indistinguishable under the two-sample K-S test at the 5% level."
+            "indistinguishable under the two-sample K-S test at the 5% level, "
+            "with p-values calibrated by block permutation for serial dependence."
         ),
         "metric_value": value if value is not None else np.nan,
         "metric_display": _format_value(
@@ -407,9 +465,9 @@ def _distribution_test_verdict_rows(
 ) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     threshold_description = (
-        f"pass when p-value >= {SIGNIFICANCE_LEVEL:g}; borderline when "
-        f"{thresholds.strong_rejection_p_value:g} <= p-value < {SIGNIFICANCE_LEVEL:g}; "
-        "fail on strong rejection below that."
+        f"pass when the block-permutation p-value >= {SIGNIFICANCE_LEVEL:g}; "
+        f"borderline when {thresholds.strong_rejection_p_value:g} <= p-value < "
+        f"{SIGNIFICANCE_LEVEL:g}; fail on strong rejection below that."
     )
     rule = _rule_fields(
         "p-value",
@@ -457,11 +515,7 @@ def _distribution_test_verdict_rows(
                 "category": "distributional_stability",
                 "hypothesis": str(test_row.get("null_hypothesis", "")),
                 "metric_value": p_value if p_value is not None else np.nan,
-                "metric_display": (
-                    f"p-value {test_row.get('p_value_display', 'not available')}"
-                    if status == "completed"
-                    else f"status: {status or 'unknown'}"
-                ),
+                "metric_display": _distribution_test_display(test_row, status),
                 "threshold_description": threshold_description,
                 "verdict": verdict,
                 "interpretation": _distribution_test_interpretation(display_name, verdict),
@@ -471,54 +525,67 @@ def _distribution_test_verdict_rows(
     return rows
 
 
-def _adf_verdict_row(
-    adf_summary: dict[str, float],
+def _stationarity_verdict_row(
+    stationarity_summary: dict[str, float],
     thresholds: VerdictThresholds,
 ) -> dict[str, object]:
-    value = _finite_or_none(adf_summary.get("rejection_rate"))
-    tested = int(adf_summary.get("tested_seed_count", 0) or 0)
+    value = _finite_or_none(stationarity_summary.get("confirmed_stationary_rate"))
+    adf_rate = _finite_or_none(stationarity_summary.get("adf_rejection_rate"))
+    kpss_rate = _finite_or_none(stationarity_summary.get("kpss_non_rejection_rate"))
+    tested = int(stationarity_summary.get("tested_seed_count", 0) or 0)
     verdict = _threshold_verdict(
         value,
-        pass_above=thresholds.adf_rejection_rate_pass,
-        borderline_above=thresholds.adf_rejection_rate_borderline,
+        pass_above=thresholds.stationarity_rate_pass,
+        borderline_above=thresholds.stationarity_rate_borderline,
     )
     if verdict == "pass":
         interpretation = (
-            "The unit-root null is rejected for (nearly) every seed, supporting "
-            "stationary log returns and hence well-defined moment-based metrics."
+            "ADF and KPSS agree on stationarity for (nearly) every seed, "
+            "supporting stationary log returns and hence well-defined "
+            "moment-based metrics."
         )
     elif verdict in ("borderline", "fail"):
         interpretation = (
-            "Several seeds fail to reject a unit root; moment-based summaries "
-            "for those seeds should be interpreted with caution."
+            "For several seeds ADF and KPSS do not jointly confirm stationarity. "
+            "A KPSS rejection alongside an ADF rejection points to long memory, "
+            "a structural break or strong conditional heteroskedasticity rather "
+            "than a unit root; moment-based summaries for those seeds should be "
+            "interpreted with caution."
         )
     else:
-        interpretation = "No per-seed ADF results are available."
+        interpretation = "No per-seed stationarity results are available."
+    component_display = ""
+    if adf_rate is not None and kpss_rate is not None:
+        component_display = (
+            f" (ADF rejects a unit root for {adf_rate:.0%}; "
+            f"KPSS accepts stationarity for {kpss_rate:.0%})"
+        )
     return {
-        "criterion": "Log-return stationarity across seeds (ADF)",
+        "criterion": "Log-return stationarity across seeds (ADF + KPSS)",
         "category": "stationarity",
         "hypothesis": (
             "Each seed's log-return series is stationary: the Augmented "
-            "Dickey-Fuller unit-root null is rejected seed by seed."
+            "Dickey-Fuller test rejects a unit root and the KPSS test does not "
+            "reject stationarity, seed by seed."
         ),
         "metric_value": value if value is not None else np.nan,
         "metric_display": _format_value(
             value,
-            "rejection rate = {:.0%}" + f" of {tested} seeds",
+            "confirmed stationary = {:.0%}" + f" of {tested} seeds{component_display}",
         ),
         "threshold_description": (
-            f"pass when the rejection rate >= {thresholds.adf_rejection_rate_pass:g}; "
-            f"borderline when >= {thresholds.adf_rejection_rate_borderline:g}; "
-            "fail otherwise."
+            f"pass when the confirmed-stationary rate >= "
+            f"{thresholds.stationarity_rate_pass:g}; borderline when >= "
+            f"{thresholds.stationarity_rate_borderline:g}; fail otherwise."
         ),
         "verdict": verdict,
         "interpretation": interpretation,
         **_rule_fields(
-            "ADF rejection rate",
+            "Confirmed-stationary rate",
             "share",
             ">=",
-            thresholds.adf_rejection_rate_pass,
-            thresholds.adf_rejection_rate_borderline,
+            thresholds.stationarity_rate_pass,
+            thresholds.stationarity_rate_borderline,
             sample_size=tested,
             sample_unit="seeds",
         ),
@@ -591,33 +658,16 @@ def _relative_ci_verdict_rows(
     return rows
 
 
-def _condition_rows(seed_summary: pd.DataFrame) -> list[tuple[str, pd.Series]]:
-    """Yield (criterion prefix, summary row) pairs, one per condition.
+def _distribution_test_display(test_row: pd.Series, status: str) -> str:
+    """Print the judged p-value beside the asymptotic one it replaces."""
 
-    Replicate batches hold the configuration fixed, so the summary normally
-    has exactly one condition row and the prefix stays empty. When several
-    conditions appear (a manually assembled experiment folder), each verdict
-    is labelled so per-condition rows stay distinguishable.
-    """
-
-    if seed_summary.empty:
-        return [("", pd.Series(dtype=object))]
-    if len(seed_summary) == 1:
-        return [("", seed_summary.iloc[0])]
-    return [
-        (f"{_condition_display(row, index)}: ", row)
-        for index, (_, row) in enumerate(seed_summary.iterrows(), start=1)
-    ]
-
-
-def _condition_display(row: pd.Series, index: int) -> str:
-    """Match the verdict prefix to the summary table's short condition id."""
-
-    condition_id = str(row.get("condition_id", "") or "")
-    suffix = condition_id.removeprefix("condition_")
-    if suffix != condition_id and suffix.isdigit():
-        return f"Condition {suffix}"
-    return f"Condition {index}"
+    if status != "completed":
+        return f"status: {status or 'unknown'}"
+    display = f"p-value {test_row.get('p_value_display', 'not available')}"
+    asymptotic = test_row.get("asymptotic_p_value_display")
+    if isinstance(asymptotic, str) and asymptotic:
+        display += f" (asymptotic, assuming independence: {asymptotic})"
+    return display
 
 
 def _threshold_verdict(

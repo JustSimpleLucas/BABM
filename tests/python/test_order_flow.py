@@ -26,8 +26,10 @@ from abm_analysis.statistics.order_flow import (
     net_flow_by_strategy,
     protagonist_fills,
     read_trade_ledger,
+    sum_flow_into_windows,
 )
 from abm_analysis.web import metrics as web_metrics
+from abm_analysis.web.order_flow_view import _window_options
 from abm_analysis.web.run_view import build_run_view
 
 from abm_test_helpers import (
@@ -170,6 +172,48 @@ def test_net_flow_matches_a_hand_computed_ledger() -> None:
     assert flows["fundamentalist"] == 4.0
     assert flows["noise_trader"] == 1.0
     assert flows["chartist"] == -5.0
+
+
+def test_windowed_flow_matches_a_hand_computed_table() -> None:
+    table = pd.DataFrame(
+        {"a": [1.0, -2.0, 3.0, 4.0, -1.0], "b": [-1.0, 2.0, -3.0, -4.0, 1.0]},
+        index=pd.Index([1.0, 2.0, 3.0, 6.0, 9.0], name="x"),
+    )
+
+    windowed = sum_flow_into_windows(table, origin=1.0, width=4.0)
+
+    # Windows are [1, 5), [5, 9) and [9, 13): positions 1-3, then 6, then 9.
+    assert list(windowed.index) == [1.0, 5.0, 9.0]
+    assert windowed["a"].tolist() == [2.0, 4.0, -1.0]
+    assert windowed["b"].tolist() == [-2.0, -4.0, 1.0]
+    assert windowed.index.name == "x"
+
+
+def test_windowed_flow_keeps_the_total_and_the_zero_sum() -> None:
+    rng = np.random.default_rng(3)
+    traded = rng.normal(size=(60, 2))
+    table = pd.DataFrame(
+        {"a": traded[:, 0], "b": -traded[:, 0], "c": traded[:, 1], "d": -traded[:, 1]},
+        index=pd.Index(np.arange(1.0, 61.0), name="x"),
+    )
+
+    windowed = sum_flow_into_windows(table, origin=1.0, width=7.0)
+
+    assert windowed.sum().to_numpy() == pytest.approx(table.sum().to_numpy())
+    assert np.allclose(windowed.sum(axis=1), 0.0)
+
+
+def test_a_window_of_one_leaves_the_table_unchanged() -> None:
+    table = pd.DataFrame({"a": [1.0, 2.0]}, index=pd.Index([4.0, 9.0], name="x"))
+
+    assert sum_flow_into_windows(table, origin=4.0, width=1.0).equals(table)
+
+
+def test_a_window_must_have_positive_width() -> None:
+    table = pd.DataFrame({"a": [1.0]}, index=pd.Index([1.0], name="x"))
+
+    with pytest.raises(ValueError, match="positive"):
+        sum_flow_into_windows(table, origin=1.0, width=0.0)
 
 
 # --------------------------------------------------------------------------
@@ -316,6 +360,7 @@ def test_a_missing_ledger_is_reported_not_raised(run_dir: Path) -> None:
 
     assert order_flow["available"] is False
     assert "trade_ledger_enabled" in order_flow["message"]
+    assert order_flow["windows"] == {"options": [], "default_bars": 1}
 
 
 def test_a_one_sided_ledger_is_flagged_as_unbalanced(run_dir: Path) -> None:
@@ -344,6 +389,71 @@ def test_thinning_a_long_series_does_not_lose_traded_volume(
         assert sum(thinned["assets"]["market"]["net"][group]) == pytest.approx(
             sum(unthinned["assets"]["market"]["net"][group])
         )
+
+
+def test_wider_windows_keep_each_groups_total_and_still_balance(run_dir: Path) -> None:
+    """Summing steps into a window must neither lose volume nor break the zero-sum identity."""
+
+    family = build_run_view(run_dir)["order_flow"]["groupings"]["family"]
+    asset = family["assets"]["market"]
+
+    assert set(asset["windowed"]) == {"10"}
+    windowed = asset["windowed"]["10"]
+    assert len(windowed["x"]) < len(asset["x"])
+    for group in family["groups"]:
+        assert sum(windowed["net"][group]) == pytest.approx(sum(asset["net"][group]))
+    totals = np.sum([windowed["net"][group] for group in family["groups"]], axis=0)
+    assert np.allclose(totals, 0.0)
+
+
+def test_each_window_starts_on_a_drawn_step(run_dir: Path) -> None:
+    view = build_run_view(run_dir)
+    drawn = set(view["series"]["step"])
+    asset = view["order_flow"]["groupings"]["family"]["assets"]["market"]
+
+    assert set(asset["windowed"]["10"]["x"]) <= drawn
+
+
+@pytest.mark.parametrize(
+    ("drawn_steps", "spacing", "expected_bars", "expected_steps", "expected_default"),
+    [
+        # Too short for a fifty-step window to leave eight of them.
+        (100, 1.0, [1, 10], [1, 10], 1),
+        # Exactly at the preferred maximum: the finest window still opens.
+        (300, 1.0, [1, 10], [1, 10], 1),
+        (301, 1.0, [1, 10], [1, 10], 10),
+        (1000, 1.0, [1, 10, 50], [1, 10, 50], 10),
+        (8000, 1.0, [1, 10, 50], [1, 10, 50], 50),
+        # A run too short for any wider window still offers the one-bar window.
+        (20, 1.0, [1], [1], 1),
+        # A thinned chart: windows are labelled in simulation steps, not drawn steps.
+        (1000, 5.0, [1, 10, 50], [5, 50, 250], 10),
+    ],
+)
+def test_window_options_depend_on_how_many_bars_the_chart_draws(
+    drawn_steps: int,
+    spacing: float,
+    expected_bars: list[int],
+    expected_steps: list[int],
+    expected_default: int,
+) -> None:
+    windows = _window_options(drawn_steps, spacing)
+
+    assert [option["bars"] for option in windows["options"]] == expected_bars
+    assert [option["steps"] for option in windows["options"]] == expected_steps
+    assert windows["default_bars"] == expected_default
+
+
+def test_flow_windows_are_stated_in_simulation_steps_when_the_chart_is_thinned(
+    run_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(web_metrics, "MAXIMUM_SERIES_POINTS", 40)
+
+    view = build_run_view(run_dir)
+
+    stride = view["series"]["stride"]
+    assert stride > 1
+    assert view["order_flow"]["windows"]["options"][0] == {"bars": 1, "steps": stride}
 
 
 def test_order_flow_payload_is_json_serialisable(two_asset_run: Path) -> None:

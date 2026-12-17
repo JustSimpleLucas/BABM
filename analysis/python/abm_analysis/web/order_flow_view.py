@@ -20,6 +20,13 @@ thinned before it is drawn. A flow is an *amount per step*, so thinning it by
 taking every k-th step would silently discard (k−1)/k of the volume. Each flow is
 instead added into the bar of the last drawn step at or before it, which keeps
 the total on screen equal to the total traded.
+
+**Windows are aggregated here too.** One step of order flow is mostly noise, so
+the panel also offers net flow summed over wider windows of drawn steps. Like the
+groupings, each window is summed once, by ``statistics.order_flow``, and the
+interface only selects between them. A window is counted in drawn steps and
+reported in simulation steps (drawn steps times the chart's stride), so its label
+is true whether or not the chart was thinned.
 """
 
 from __future__ import annotations
@@ -40,6 +47,7 @@ from abm_analysis.statistics.order_flow import (
     net_flow_by_strategy,
     protagonist_fills,
     read_trade_ledger,
+    sum_flow_into_windows,
 )
 from abm_analysis.web.asset_view import AssetContext
 from abm_analysis.web.protagonist_view import protagonist_agent_id
@@ -50,6 +58,22 @@ from abm_analysis.web.serialisation import numeric_or_none
 #: Floating-point summation of many fills leaves dust; a ledger missing a side
 #: leaves a residual of the order of the volume itself.
 BALANCE_TOLERANCE = 1.0e-6
+
+#: Window sizes the net-flow bars can be summed over, in drawn steps. One is the
+#: finest the chart can draw; ten and fifty are the same orders of magnitude as
+#: the price-smoothing windows, so a flow window and a moving average of the same
+#: length cover the same stretch of the run.
+FLOW_WINDOW_BARS = (1, 10, 50)
+
+#: A window is offered only when the chart would still hold this many of them.
+#: Fewer bars than this show the shape of nothing: a 50-step window on a
+#: 100-step run is two bars.
+MINIMUM_WINDOWS_PER_CHART = 8
+
+#: The panel opens on the finest window that draws no more than this many bars.
+#: Above it the bars are only a few pixels wide on a laptop screen and the
+#: individual steps can no longer be told apart anyway.
+PREFERRED_MAXIMUM_BARS = 300
 
 
 def build_order_flow_view(
@@ -106,6 +130,7 @@ def build_order_flow_view(
     sampled_x = np.asarray(
         pd.to_numeric(pd.Series(series.get("step", [])), errors="coerce"), dtype=float
     )
+    windows = _window_options(int(sampled_x.size), _drawn_spacing(sampled_x))
 
     groupings: dict[str, Any] = {}
     residual = 0.0
@@ -120,6 +145,7 @@ def build_order_flow_view(
             context,
             to_x,
             sampled_x,
+            windows,
         )
 
     purchases = ledger[ledger["side"] == "BUY"]
@@ -127,6 +153,7 @@ def build_order_flow_view(
     return {
         "available": True,
         "message": None,
+        "windows": windows,
         "groupings": groupings,
         "protagonist": _protagonist_block(ledger, agents, to_x, sampled_x),
         "checks": {
@@ -145,6 +172,7 @@ def _absent(message: str) -> dict[str, Any]:
     return {
         "available": False,
         "message": message,
+        "windows": {"options": [], "default_bars": 1},
         "groupings": {},
         "protagonist": {"available": False},
         "checks": None,
@@ -187,6 +215,12 @@ def _x_mapper(
     return lambda times: pd.to_numeric(times, errors="coerce").map(position_of_step)
 
 
+def _drawn_spacing(sampled_x: np.ndarray) -> float:
+    """Return the gap between neighbouring drawn steps: the chart's stride, or 1."""
+
+    return float(np.median(np.diff(sampled_x))) if sampled_x.size > 1 else 1.0
+
+
 def _drawn_range(sampled_x: np.ndarray) -> tuple[float, float]:
     """Return the half-open interval of positions the drawn steps stand for.
 
@@ -194,8 +228,41 @@ def _drawn_range(sampled_x: np.ndarray) -> tuple[float, float]:
     thinning leaves that step standing for the rest of the run.
     """
 
-    spacing = float(np.median(np.diff(sampled_x))) if sampled_x.size > 1 else 1.0
-    return float(sampled_x[0]), float(sampled_x[-1]) + spacing
+    return float(sampled_x[0]), float(sampled_x[-1]) + _drawn_spacing(sampled_x)
+
+
+def _window_options(drawn_steps: int, spacing: float) -> dict[str, Any]:
+    """Choose which flow windows the panel offers and which one it opens on.
+
+    Args:
+        drawn_steps: How many steps the chart draws.
+        spacing: Simulation steps between neighbouring drawn steps.
+
+    Returns:
+        ``options``, each a window in drawn steps (``bars``) with the simulation
+        steps it spans (``steps``), and ``default_bars``, the finest window that
+        draws at most :data:`PREFERRED_MAXIMUM_BARS` bars. The one-bar window is
+        always offered, so a run too short for any wider window still draws.
+    """
+
+    offered = [
+        bars
+        for bars in FLOW_WINDOW_BARS
+        if bars == 1 or drawn_steps // bars >= MINIMUM_WINDOWS_PER_CHART
+    ]
+    default_bars = next(
+        (bars for bars in offered if drawn_steps / bars <= PREFERRED_MAXIMUM_BARS), offered[-1]
+    )
+
+    def whole_or_fraction(value: float) -> int | float:
+        return int(value) if float(value).is_integer() else value
+
+    return {
+        "options": [
+            {"bars": bars, "steps": whole_or_fraction(bars * spacing)} for bars in offered
+        ],
+        "default_bars": default_bars,
+    }
 
 
 def _bin_to_drawn_steps(positions: pd.Series, sampled_x: np.ndarray) -> pd.Series:
@@ -243,16 +310,36 @@ def _ordered_groups(present: set[str]) -> list[str]:
     return sorted(present, key=rank)
 
 
+def _flow_arrays(flow_by_position: pd.DataFrame, groups: list[str]) -> dict[str, Any]:
+    """Arrange a position-by-group flow table as the ``x`` and ``net`` arrays."""
+
+    return {
+        "x": [float(value) for value in flow_by_position.index],
+        "net": {
+            group: [float(value) for value in flow_by_position[group]]
+            for group in groups
+            if group in flow_by_position.columns
+        },
+    }
+
+
 def _grouping_payload(
     flows: pd.DataFrame,
     matrix: pd.DataFrame,
     context: AssetContext,
     to_x: Callable[[pd.Series], pd.Series],
     sampled_x: np.ndarray,
+    windows: dict[str, Any],
 ) -> dict[str, Any]:
-    """Build one grouping's per-asset flow bars and counterparty matrix."""
+    """Build one grouping's per-asset flow bars, windowed bars and counterparty matrix.
+
+    ``x`` and ``net`` hold the finest bars, one per drawn step. ``windowed`` holds
+    the same flow summed over each wider window in ``windows``, keyed by the
+    window's size in drawn steps, so the finest window is not stored twice.
+    """
 
     groups = _ordered_groups(set(flows["group"]) if not flows.empty else set())
+    wider_windows = [option["bars"] for option in windows["options"] if option["bars"] > 1]
     assets: dict[str, Any] = {}
     for asset in context.names:
         asset_flows = flows[flows["asset"] == asset]
@@ -266,12 +353,17 @@ def _grouping_payload(
         pivot = positioned.pivot_table(
             index="x", columns="group", values="net_quantity", aggfunc="sum", fill_value=0.0
         )
+        spacing = _drawn_spacing(sampled_x)
         assets[asset] = {
-            "x": [float(value) for value in pivot.index],
-            "net": {
-                group: [float(value) for value in pivot[group]]
-                for group in groups
-                if group in pivot.columns
+            **_flow_arrays(pivot, groups),
+            "windowed": {
+                str(bars): _flow_arrays(
+                    sum_flow_into_windows(
+                        pivot, origin=float(sampled_x[0]), width=bars * spacing
+                    ),
+                    groups,
+                )
+                for bars in wider_windows
             },
             "counterparty": _counterparty_block(matrix[matrix["asset"] == asset], groups),
         }

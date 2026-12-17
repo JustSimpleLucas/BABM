@@ -17,7 +17,9 @@ decides only which column becomes which payload field.
 The studies in an archive may predate the model they now describe — a calibration
 is a snapshot of a search against one version of the simulator — so the payload
 always carries when the study was made, and says plainly where its own record is
-incomplete rather than guessing.
+incomplete rather than guessing. Those statements are ``cautions``: they change
+how the headline score reads, so the interface shows them beside it rather than in
+a footer. Background such as the count of failed trials stays in ``notes``.
 """
 
 from __future__ import annotations
@@ -91,6 +93,7 @@ def build_calibration_view(study_dir: Path, relative_path: str) -> dict[str, Any
     search = search_trials(study)
     decomposition = decompose_scores(search, study.score_weights)
     selected, candidate_trials = _candidate_trials(study)
+    cautions, notes = _notes(study, search, decomposition)
 
     return json_safe(
         {
@@ -104,7 +107,8 @@ def build_calibration_view(study_dir: Path, relative_path: str) -> dict[str, Any
             "parameters": _parameters(study, search, selected, candidate_trials),
             "candidates": _candidates(study),
             "validation": _validation(study),
-            "notes": _notes(study, search, decomposition),
+            "cautions": cautions,
+            "notes": notes,
         }
     )
 
@@ -341,18 +345,29 @@ def _notes(
     study: CalibrationStudy,
     search: pd.DataFrame,
     decomposition: ScoreDecomposition,
-) -> list[str]:
-    """State what the study's record supports, and where it stops."""
+) -> tuple[list[str], list[str]]:
+    """State what the study's record supports, and where it stops.
 
+    Returns:
+        ``(cautions, notes)``. A caution changes how the headline numbers should
+        be read — that no trial reproduced every stylised fact, that the score is
+        not the current rule's, that its weights are assumed, that the study is a
+        snapshot of one simulator version — so the interface sets it beside those
+        numbers. A note is background that the page can keep in its footer.
+    """
+
+    cautions: list[str] = []
     notes: list[str] = []
-    failed = failed_search_trial_count(study)
-    if failed:
-        notes.append(
-            f"{failed} search trial(s) failed and are left out of every chart on this page."
+    levels = decomposition.penalty_levels
+    if decomposition.identity_holds and not levels.empty and float(levels["penalty"].min()) > 0:
+        cautions.append(
+            "No search trial reproduced all three stylised facts: the lowest penalty "
+            f"reached was {float(levels['penalty'].min()):g}, so every candidate's score "
+            "includes a floor that no parameter setting in the search removed."
         )
     if not decomposition.identity_holds and not search.empty:
         residual = decomposition.largest_residual
-        notes.append(
+        cautions.append(
             "In this study the score is not market distance plus stylised-fact penalty "
             + (
                 f"(largest gap {residual:.3g}), "
@@ -362,7 +377,7 @@ def _notes(
             + "so its scoring rule differs from the current one and the decomposition is not drawn."
         )
     if decomposition.identity_holds and not study.weights_recorded:
-        notes.append(
+        cautions.append(
             "This study did not record its score weights, so the penalty is read as "
             "the library defaults would give it: "
             + (
@@ -371,15 +386,14 @@ def _notes(
                 else "the three penalties differ, so the number of failed facts cannot be recovered."
             )
         )
-    levels = decomposition.penalty_levels
-    if decomposition.identity_holds and not levels.empty and float(levels["penalty"].min()) > 0:
-        notes.append(
-            "No search trial reproduced all three stylised facts: the lowest penalty "
-            f"reached was {float(levels['penalty'].min()):g}, so every candidate's score "
-            "includes a floor that no parameter setting in the search removed."
-        )
-    notes.append(
+    cautions.append(
         "A study is a snapshot of a search against one version of the simulator; read "
         "its creation date against the model's history before quoting it."
     )
-    return notes
+
+    failed = failed_search_trial_count(study)
+    if failed:
+        notes.append(
+            f"{failed} search trial(s) failed and are left out of every chart on this page."
+        )
+    return cautions, notes

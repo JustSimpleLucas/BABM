@@ -63,9 +63,23 @@ std::string interpretReturnAutocorrelation(double autocorrelation) {
                                             : "Evidence of return autocorrelation";
 }
 
+/**
+ * Screens the sign of excess kurtosis against the fat-tails stylised fact.
+ *
+ * Fat tails mean returns with heavier tails than a Gaussian, that is, positive
+ * excess kurtosis (Cont, 2001). This screening runs no normality test, so a
+ * negative value is reported as the contradiction it is rather than as "mixed"
+ * evidence; the Python diagnostics add the Jarque-Bera test and word the same
+ * outcomes with it. Exactly zero carries no evidence either way.
+ */
 std::string interpretFatTails(double excessKurtosis) {
-    return excessKurtosis > 0.0 ? "Consistent with fat-tailed returns"
-                                : "Fat-tail evidence is weak or mixed";
+    if (excessKurtosis > 0.0) {
+        return "Consistent with fat-tailed returns";
+    }
+    if (excessKurtosis < 0.0) {
+        return "Returns are not fat-tailed (excess kurtosis < 0)";
+    }
+    return "Fat-tail evidence is weak or mixed";
 }
 
 std::string interpretVolatilityClustering(double absoluteReturnAutocorrelation,

@@ -363,7 +363,6 @@ def _cached_cohort_view(
         list(run_paths),
         phase=phase,
         price_column=price_column,
-        per_asset=True,
         diagnostics=pd.DataFrame(diagnostics),
         return_series=return_series,
     )

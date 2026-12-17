@@ -18,8 +18,8 @@
     "ks_insignificant_share_pass": 0.75,
     "ks_insignificant_share_borderline": 0.50,
     "strong_rejection_p_value": 0.01,
-    "adf_rejection_rate_pass": 0.90,
-    "adf_rejection_rate_borderline": 0.75,
+    "stationarity_rate_pass": 0.90,
+    "stationarity_rate_borderline": 0.75,
     "relative_ci_half_width_pass": 0.10,
     "relative_ci_half_width_borderline": 0.20,
     "minimum_seeds_for_verdicts": 5

@@ -32,6 +32,10 @@ AGENT_STRATEGY_COLUMN_CANDIDATES = ("current_strategy_type", "initial_strategy_t
 #: that touch), so it must never be re-sorted by population size.
 STRATEGY_FAMILIES = ("fundamentalist", "chartist", "noise_trader", "buy_and_hold")
 
+#: Group column of ``build_agent_summary_statistics(by_family=True)``: the family
+#: each agent's recorded strategy collapses to, as ``strategy_family`` decides.
+AGENT_FAMILY_COLUMN = "strategy_family"
+
 #: Snapshot columns summarised per group. Each contributes five output columns
 #: (mean, median, std, min, max); columns absent from an archive are skipped
 #: rather than filled, so a legacy run yields fewer columns, never NaN ones.
@@ -52,14 +56,27 @@ def build_agent_summary_statistics(
     experiment_dir: Path,
     run_ids: list[str],
     run_labels: dict[str, str] | None = None,
+    *,
+    by_family: bool = False,
 ) -> pd.DataFrame:
-    """Aggregate agent-level diagnostics by run and behavioural strategy."""
+    """Aggregate agent-level diagnostics by run and behavioural strategy.
+
+    With ``by_family`` the groups are strategy families rather than recorded
+    rules, so the chartist rules become one row, keyed by
+    :data:`AGENT_FAMILY_COLUMN`. A family's statistics are computed over all of
+    its agents together, because a median or a standard deviation cannot be
+    recovered from the rows of the rules it merges. A snapshot that records no
+    strategy still aggregates to its single population-wide row either way.
+    """
 
     agents = load_agent_snapshots(experiment_dir, run_ids, run_labels)
     if agents.empty:
         return pd.DataFrame()
 
     strategy_column = agent_strategy_column(agents)
+    if by_family and strategy_column is not None:
+        agents[AGENT_FAMILY_COLUMN] = agents[strategy_column].map(strategy_family)
+        strategy_column = AGENT_FAMILY_COLUMN
     group_columns = ["simulation_label", "run_id"]
     if strategy_column is not None:
         group_columns.append(strategy_column)

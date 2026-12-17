@@ -2,9 +2,11 @@
 
 The seed-robustness report evaluates one experiment directory at a time; a
 calibration study instead validates several candidates inside one shared
-``simulation_runs/validation`` directory. This module reuses the export's
-computation layer verbatim on a per-candidate subset of that directory so the
-final candidate ranking can combine benchmark fit with seed stability.
+``simulation_runs/validation`` directory. This module applies the same
+stratified computation as the export
+(``abm_analysis.statistics.stratified_robustness``) to a per-candidate subset
+of that directory, so the final candidate ranking can combine benchmark fit
+with seed stability judged by exactly the numbers the export would write.
 """
 
 from __future__ import annotations
@@ -17,19 +19,10 @@ import pandas as pd
 
 from abm_analysis.statistics.diagnostics import (
     build_asset_stylised_fact_diagnostics,
-    build_pairwise_ks_table,
-    build_return_series_by_run,
+    build_return_series_by_asset,
 )
-from abm_analysis.statistics.multi_asset import build_asset_return_series
-from abm_analysis.statistics.robustness import build_seed_robustness_summary
-from abm_analysis.statistics.robustness_tests import (
-    build_adf_stationarity_table,
-    build_cross_seed_distribution_tests,
-    summarise_adf_rejections,
-    summarise_pairwise_ks,
-)
-from abm_analysis.statistics.robustness_verdicts import VerdictThresholds, build_robustness_verdicts
-from abm_analysis.statistics.seed_convergence import build_seed_convergence_table
+from abm_analysis.statistics.robustness_verdicts import VerdictThresholds
+from abm_analysis.statistics.stratified_robustness import build_stratified_robustness
 
 
 @dataclass
@@ -79,6 +72,11 @@ def evaluate_candidate_robustness(
     a candidate's tables to disk. Recomputing the diagnostics from the archived
     runs keeps a single tested code path; the cost is seconds per run against
     minutes for the simulations themselves.
+
+    Each market is evaluated as its own seed-robustness stratum and the
+    verdicts are pooled. A candidate that is stable in one market and erratic
+    in the other therefore ranks below one that is stable in both, which is
+    the same standard the fit score applies.
     """
 
     if not run_dirs or candidate_index.empty:
@@ -93,97 +91,22 @@ def evaluate_candidate_robustness(
         phase=phase,
         price_column=price_column,
     )
-    seed_count = _distinct_seed_count(candidate_index)
-    assets = _assets_in_diagnostics(diagnostics)
-
-    # Each market is evaluated as its own seed-robustness problem and the
-    # verdicts are pooled. A candidate that is stable in one market and erratic
-    # in the other therefore ranks below one that is stable in both, which is
-    # the same standard the fit score applies.
-    verdict_frames: list[pd.DataFrame] = []
-    for asset in assets:
-        asset_diagnostics = _diagnostics_for_asset(diagnostics, asset)
-        return_series_by_run = _return_series_for_asset(
-            run_dirs,
-            asset,
-            phase=phase,
-            price_column=price_column,
-        )
-        ks_summary = summarise_pairwise_ks(build_pairwise_ks_table(return_series_by_run))
-        distribution_tests = build_cross_seed_distribution_tests(return_series_by_run)
-        adf_summary = summarise_adf_rejections(
-            build_adf_stationarity_table(return_series_by_run, _seed_by_run(candidate_index))
-        )
-        asset_verdicts = build_robustness_verdicts(
-            build_seed_robustness_summary(candidate_index, asset_diagnostics),
-            distribution_tests,
-            ks_summary,
-            adf_summary,
-            build_seed_convergence_table(candidate_index, asset_diagnostics),
-            seed_count=seed_count,
-            thresholds=thresholds,
-        )
-        if asset_verdicts.empty:
-            continue
-        if asset:
-            asset_verdicts = asset_verdicts.copy()
-            asset_verdicts.insert(0, "asset", asset)
-        verdict_frames.append(asset_verdicts)
-
-    verdicts = (
-        pd.concat(verdict_frames, ignore_index=True) if verdict_frames else pd.DataFrame()
+    return_series = build_return_series_by_asset(
+        run_dirs,
+        phase=phase,
+        price_column=price_column,
+    )
+    stratified = build_stratified_robustness(
+        candidate_index,
+        diagnostics,
+        return_series,
+        thresholds=thresholds,
     )
     return summarise_verdicts(
-        verdicts,
-        seed_count=seed_count,
+        stratified.verdicts,
+        seed_count=_distinct_seed_count(candidate_index),
         borderline_credit=borderline_credit,
     )
-
-
-def _assets_in_diagnostics(diagnostics: pd.DataFrame) -> list[str]:
-    """Return the assets present in a diagnostics frame, in first-seen order.
-
-    Yields ``[""]`` for archives with no per-asset artefact, which selects the
-    single-asset path and keeps pre-existing calibration studies unchanged.
-    """
-
-    if diagnostics.empty or "asset" not in diagnostics.columns:
-        return [""]
-    names = [str(value or "") for value in diagnostics["asset"].tolist()]
-    ordered = list(dict.fromkeys(name for name in names if name))
-    return ordered or [""]
-
-
-def _diagnostics_for_asset(diagnostics: pd.DataFrame, asset: str) -> pd.DataFrame:
-    if not asset or "asset" not in diagnostics.columns:
-        return diagnostics
-    subset = diagnostics[diagnostics["asset"].astype(str) == asset]
-    return subset.reset_index(drop=True)
-
-
-def _return_series_for_asset(
-    run_dirs: list[Path],
-    asset: str,
-    *,
-    phase: str,
-    price_column: str,
-) -> dict[str, pd.Series]:
-    """Collect one asset's return series across runs, keyed by run id.
-
-    Keying by run id rather than by a composite (run, asset) id is deliberate:
-    the cross-seed tests join these series against the candidate index's seeds,
-    and one asset at a time is exactly one series per seed.
-    """
-
-    if not asset:
-        return build_return_series_by_run(run_dirs, phase=phase, price_column=price_column)
-
-    series: dict[str, pd.Series] = {}
-    for run_dir in run_dirs:
-        returns_by_asset = build_asset_return_series(run_dir, phase=phase)
-        if asset in returns_by_asset:
-            series[run_dir.name] = returns_by_asset[asset]
-    return series
 
 
 def summarise_verdicts(
@@ -242,12 +165,6 @@ def robust_ranking_score(
     effective_pass_rate = 0.0 if not np.isfinite(pass_rate) else float(pass_rate)
     effective_pass_rate = min(max(effective_pass_rate, 0.0), 1.0)
     return float(ranking_score) * (1.0 + penalty_weight * (1.0 - effective_pass_rate))
-
-
-def _seed_by_run(runs_index: pd.DataFrame) -> dict[str, object]:
-    if runs_index.empty or not {"run_id", "seed"}.issubset(runs_index.columns):
-        return {}
-    return dict(zip(runs_index["run_id"].astype(str), runs_index["seed"], strict=True))
 
 
 def _distinct_seed_count(runs_index: pd.DataFrame) -> int:

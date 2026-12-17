@@ -143,6 +143,52 @@ def net_flow_by_strategy(ledger: pd.DataFrame, group_of_agent: dict[int, str]) -
     return grouped[columns]
 
 
+def sum_flow_into_windows(
+    flow_by_position: pd.DataFrame,
+    *,
+    origin: float,
+    width: float,
+) -> pd.DataFrame:
+    """Add net flow into consecutive windows of equal width.
+
+    A window is a block of the chart's axis, ``width`` positions wide, and the
+    first one starts at ``origin``. Net flow is an amount per step, so a window's
+    flow is the *sum* of the steps in it, never their mean. Summing keeps the
+    identity that the groups' flows cancel (the windowed flows still add to zero
+    across groups) and keeps the total on screen equal to the total traded.
+    Aggregating signed order flow over an interval is the usual way to read order
+    imbalance against returns (Chordia, Roll and Subrahmanyam, 2002, *Journal of
+    Financial Economics*); one step of a limit-order market is too noisy to show
+    sustained buying or selling pressure.
+
+    Args:
+        flow_by_position: Net quantity per group, one row per chart position (the
+            index) and one column per group. A step with no trade has no row and
+            so adds zero.
+        origin: Position where the first window starts, normally the first drawn
+            step. No position may lie before it.
+        width: Window width in axis positions; must be positive.
+
+    Returns:
+        One row per non-empty window, indexed by the window's first position, with
+        the same columns. The last window may be shorter than the others.
+
+    Raises:
+        ValueError: If ``width`` is not positive.
+    """
+
+    if width <= 0:
+        raise ValueError(f"width must be positive, got {width!r}")
+    if flow_by_position.empty:
+        return flow_by_position.copy()
+
+    positions = flow_by_position.index.to_numpy(dtype=float)
+    window_starts = origin + np.floor((positions - origin) / width) * width
+    windowed = flow_by_position.groupby(window_starts, sort=True).sum()
+    windowed.index.name = flow_by_position.index.name
+    return windowed
+
+
 def maximum_net_flow_residual(flows: pd.DataFrame) -> float:
     """Return the largest |Σ over groups of net quantity| at any (asset, step).
 

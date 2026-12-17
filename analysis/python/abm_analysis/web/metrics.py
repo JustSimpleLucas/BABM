@@ -36,6 +36,11 @@ PYTHON_DIAGNOSTICS_SOURCE = "python diagnostics"
 #: Provenance label for scalars the C++ simulator wrote.
 SIMULATOR_SUMMARY_SOURCE = "simulator summary"
 
+#: Provenance label for values that were configured rather than measured: what the
+#: run was told to do, not something it produced. The interface shows these beside
+#: a panel's heading, apart from the results.
+RUN_CONFIGURATION_SOURCE = "run configuration"
+
 
 def read_agent_snapshot(archive: RunArchive) -> pd.DataFrame:
     """Read one run's end-of-run agent snapshot, with the derived wealth change.

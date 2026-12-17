@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from itertools import combinations
 from pathlib import Path
+from typing import NamedTuple
 import warnings
 
 import numpy as np
@@ -26,6 +27,27 @@ from abm_analysis.statistics.multi_asset import (
 SIGNIFICANCE_LEVEL = 0.05
 LJUNG_BOX_LAGS = (10, 20, 30)
 ARCH_LAGS = (10, 20)
+
+#: Verdict tokens: the machine-readable reading of each stylised-fact conclusion.
+#: ``supported`` means the fact was reproduced, ``partial`` that only part of the
+#: evidence points that way, ``not-supported`` that it was not, and
+#: ``unavailable`` that the test could not run. The dashboard colours its verdict
+#: cards from these tokens rather than from the wording of the conclusion, so
+#: rewording a sentence can never change a colour by accident.
+VERDICT_SUPPORTED = "supported"
+VERDICT_PARTIAL = "partial"
+VERDICT_NOT_SUPPORTED = "not-supported"
+VERDICT_UNAVAILABLE = "unavailable"
+VERDICT_TOKENS = frozenset(
+    {VERDICT_SUPPORTED, VERDICT_PARTIAL, VERDICT_NOT_SUPPORTED, VERDICT_UNAVAILABLE}
+)
+
+
+class Interpretation(NamedTuple):
+    """A stylised-fact conclusion in words, paired with its verdict token."""
+
+    conclusion: str
+    verdict: str
 
 
 def run_stylised_fact_diagnostics(
@@ -122,22 +144,28 @@ def diagnose_return_series(
     result.update(_run_arch_lm(values, arch_lags, significance_level))
     result.update(_estimate_garch(values))
 
-    result["autocorrelation_conclusion"] = _interpret_autocorrelation(
+    autocorrelation = _interpret_autocorrelation(
         result.get("minimum_ljung_box_p_value"),
         significance_level,
     )
-    result["fat_tail_conclusion"] = _interpret_fat_tails(
+    fat_tails = _interpret_fat_tails(
         excess_kurtosis,
         float(jb_p_value),
         significance_level,
     )
-    result["volatility_clustering_conclusion"] = _interpret_volatility_clustering(
+    volatility_clustering = _interpret_volatility_clustering(
         result.get("minimum_arch_lm_p_value"),
         result.get("garch_available"),
         result.get("garch_alpha1"),
         result.get("garch_beta1"),
         significance_level,
     )
+    result["autocorrelation_conclusion"] = autocorrelation.conclusion
+    result["autocorrelation_verdict"] = autocorrelation.verdict
+    result["fat_tail_conclusion"] = fat_tails.conclusion
+    result["fat_tail_verdict"] = fat_tails.verdict
+    result["volatility_clustering_conclusion"] = volatility_clustering.conclusion
+    result["volatility_clustering_verdict"] = volatility_clustering.verdict
 
     return result
 
@@ -421,26 +449,51 @@ def _estimate_garch(returns: np.ndarray) -> dict[str, object]:
 def _interpret_autocorrelation(
     minimum_p_value: object,
     significance_level: float,
-) -> str:
+) -> Interpretation:
+    """Read the smallest Ljung-Box p-value as the "no linear autocorrelation" fact.
+
+    The stylised fact is the *absence* of exploitable linear dependence in raw
+    returns (Cont, 2001), so a failure to reject the Ljung-Box null of no
+    autocorrelation is the supporting outcome.
+    """
+
     if pd.isna(minimum_p_value):
-        return "Autocorrelation evidence is unavailable"
+        return Interpretation("Autocorrelation evidence is unavailable", VERDICT_UNAVAILABLE)
     if float(minimum_p_value) > significance_level:
-        return "Consistent with absence of autocorrelation"
-    return "Evidence of return autocorrelation"
+        return Interpretation("Consistent with absence of autocorrelation", VERDICT_SUPPORTED)
+    return Interpretation("Evidence of return autocorrelation", VERDICT_NOT_SUPPORTED)
 
 
 def _interpret_fat_tails(
     excess_kurtosis: float,
     jarque_bera_p_value: float,
     significance_level: float,
-) -> str:
-    if excess_kurtosis > 0 and jarque_bera_p_value < significance_level:
-        return "Consistent with fat-tailed returns"
+) -> Interpretation:
+    """Read excess kurtosis and the Jarque-Bera test as the "fat tails" fact.
+
+    The stylised fact is that return tails are heavier than a Gaussian's, which
+    shows as positive excess kurtosis (Cont, 2001). The Jarque-Bera statistic
+    (Jarque and Bera, 1987) combines skewness and kurtosis, so rejecting
+    normality says only that the returns are *not Gaussian*, not that their tails
+    are fat. When excess kurtosis is not positive the rejection therefore comes
+    from skewness or from tails that are thinner than a Gaussian's, and the fact
+    is not reproduced: reporting that case as "mixed" would credit a model with a
+    fat-tail result that its kurtosis contradicts.
+    """
+
+    normality_rejected = jarque_bera_p_value < significance_level
+    if excess_kurtosis > 0 and normality_rejected:
+        return Interpretation("Consistent with fat-tailed returns", VERDICT_SUPPORTED)
     if excess_kurtosis > 0:
-        return "Positive excess kurtosis, but normality is not rejected"
-    if jarque_bera_p_value < significance_level:
-        return "Normality is rejected, but fat-tail evidence is mixed"
-    return "Fat-tail evidence is weak or mixed"
+        return Interpretation(
+            "Positive excess kurtosis, but normality is not rejected", VERDICT_PARTIAL
+        )
+    if normality_rejected:
+        return Interpretation(
+            "Normality is rejected, but returns are not fat-tailed (excess kurtosis ≤ 0)",
+            VERDICT_NOT_SUPPORTED,
+        )
+    return Interpretation("Fat-tail evidence is weak or mixed", VERDICT_NOT_SUPPORTED)
 
 
 def _interpret_volatility_clustering(
@@ -449,7 +502,15 @@ def _interpret_volatility_clustering(
     alpha1: object,
     beta1: object,
     significance_level: float,
-) -> str:
+) -> Interpretation:
+    """Read the ARCH-LM test and GARCH(1,1) persistence as the clustering fact.
+
+    Volatility clustering, large moves following large moves of either sign, is
+    reproduced when Engle's ARCH-LM test rejects "no ARCH effects" and the fitted
+    GARCH(1,1) has positive alpha and beta (Cont, 2001). Either piece of evidence
+    alone is reported as partial support.
+    """
+
     arch_rejected = not pd.isna(minimum_arch_p_value) and float(minimum_arch_p_value) < significance_level
     garch_persistent = (
         bool(garch_available)
@@ -459,9 +520,9 @@ def _interpret_volatility_clustering(
         and float(beta1) > 0
     )
     if arch_rejected and garch_persistent:
-        return "Consistent with volatility clustering"
+        return Interpretation("Consistent with volatility clustering", VERDICT_SUPPORTED)
     if arch_rejected:
-        return "ARCH evidence supports volatility clustering"
+        return Interpretation("ARCH evidence supports volatility clustering", VERDICT_PARTIAL)
     if garch_persistent:
-        return "GARCH persistence exists, but ARCH evidence is weak"
-    return "Volatility-clustering evidence is weak"
+        return Interpretation("GARCH persistence exists, but ARCH evidence is weak", VERDICT_PARTIAL)
+    return Interpretation("Volatility-clustering evidence is weak", VERDICT_NOT_SUPPORTED)

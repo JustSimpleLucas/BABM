@@ -201,7 +201,7 @@ def test_run_seed_replication_creates_run_records_and_robustness_tables(tmp_path
         "pairwise_ks_log_returns.csv",
         "seed_robustness_summary.csv",
         "cross_seed_distribution_tests.csv",
-        "adf_stationarity_by_seed.csv",
+        "stationarity_by_seed.csv",
         "seed_convergence.csv",
         "robustness_verdicts.csv",
     ):

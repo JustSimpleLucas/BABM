@@ -54,6 +54,7 @@ from abm_analysis.statistics.smoothing import (
     usable_smoothing_windows,
 )
 from abm_analysis.web.metrics import (
+    RUN_CONFIGURATION_SOURCE,
     column_mean,
     column_sum,
     finite_values,
@@ -467,6 +468,11 @@ def build_cross_asset_view(
     line. Realised return correlation is a different quantity — prices are set
     by order flow, so trading behaviour can amplify or dampen the underlying
     fundamental co-movement, and comparing the two is the point of the panel.
+
+    ``metrics`` holds only what the run produced. The two values it was
+    configured with — the fundamental correlation and the rolling window — are
+    ``settings``, so the interface does not set a parameter among the results
+    as though it were a finding.
     """
 
     if not context.is_multi_asset:
@@ -503,12 +509,6 @@ def build_cross_asset_view(
                 emphasis=True,
             ),
             metric(
-                "Configured fundamental ρ",
-                context.fundamental_correlation,
-                format="decimal",
-                source="run configuration",
-            ),
-            metric(
                 "Minimum correlation",
                 None if finite_correlation.empty else float(finite_correlation.min()),
                 format="decimal",
@@ -519,7 +519,20 @@ def build_cross_asset_view(
                 format="decimal",
             ),
             metric("Final price ratio", _last_finite(ratio), format="decimal"),
-            metric("Rolling window", window, format="integer", source="run configuration"),
+        ],
+        "settings": [
+            metric(
+                "Configured fundamental ρ",
+                context.fundamental_correlation,
+                format="decimal",
+                source=RUN_CONFIGURATION_SOURCE,
+            ),
+            metric(
+                "Rolling window (steps)",
+                window,
+                format="integer",
+                source=RUN_CONFIGURATION_SOURCE,
+            ),
         ],
     }
 

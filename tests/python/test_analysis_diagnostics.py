@@ -8,8 +8,17 @@ import pytest
 
 from abm_analysis.archive.data import discover_run_directories
 from abm_analysis.statistics.diagnostics import (
+    VERDICT_NOT_SUPPORTED,
+    VERDICT_PARTIAL,
+    VERDICT_SUPPORTED,
+    VERDICT_TOKENS,
+    VERDICT_UNAVAILABLE,
+    _interpret_autocorrelation,
+    _interpret_fat_tails,
+    _interpret_volatility_clustering,
     build_pairwise_ks_table,
     build_return_series_by_run,
+    diagnose_return_series,
     run_stylised_fact_diagnostics,
 )
 from abm_analysis.statistics.robustness import build_seed_robustness_summary
@@ -32,14 +41,161 @@ def test_stylised_fact_diagnostics_emit_required_columns(tmp_path: Path) -> None
         "minimum_arch_lm_p_value",
         "garch_available",
         "autocorrelation_conclusion",
+        "autocorrelation_verdict",
         "fat_tail_conclusion",
+        "fat_tail_verdict",
         "volatility_clustering_conclusion",
+        "volatility_clustering_verdict",
     }
     assert required_columns.issubset(diagnostics)
     assert diagnostics["diagnostic_status"] == "completed"
     assert np.isfinite(diagnostics["jarque_bera_p_value"])
     assert np.isfinite(diagnostics["minimum_ljung_box_p_value"])
     assert np.isfinite(diagnostics["minimum_arch_lm_p_value"])
+    for verdict_column in (
+        "autocorrelation_verdict",
+        "fat_tail_verdict",
+        "volatility_clustering_verdict",
+    ):
+        assert diagnostics[verdict_column] in VERDICT_TOKENS
+
+
+# --------------------------------------------------------------------------
+# Verdict tokens
+#
+# The dashboard colours a stylised-fact card from the verdict token, so the token
+# is pinned here for every branch of every interpretation. The sentences are
+# pinned too where other code reads them: calibration scoring matches the
+# "Consistent with ..." prefix.
+# --------------------------------------------------------------------------
+
+SIGNIFICANCE = 0.05
+
+
+@pytest.mark.parametrize(
+    ("excess_kurtosis", "jarque_bera_p_value", "conclusion", "verdict"),
+    [
+        (1.4, 0.001, "Consistent with fat-tailed returns", VERDICT_SUPPORTED),
+        (
+            0.4,
+            0.40,
+            "Positive excess kurtosis, but normality is not rejected",
+            VERDICT_PARTIAL,
+        ),
+        (
+            -0.7,
+            0.001,
+            "Normality is rejected, but returns are not fat-tailed (excess kurtosis ≤ 0)",
+            VERDICT_NOT_SUPPORTED,
+        ),
+        (-0.1, 0.40, "Fat-tail evidence is weak or mixed", VERDICT_NOT_SUPPORTED),
+    ],
+)
+def test_fat_tail_verdict_follows_the_sign_of_excess_kurtosis(
+    excess_kurtosis: float, jarque_bera_p_value: float, conclusion: str, verdict: str
+) -> None:
+    interpretation = _interpret_fat_tails(excess_kurtosis, jarque_bera_p_value, SIGNIFICANCE)
+
+    assert interpretation.conclusion == conclusion
+    assert interpretation.verdict == verdict
+
+
+def test_rejecting_normality_with_negative_excess_kurtosis_is_not_credited_as_fat_tails() -> None:
+    """The case that read "fat-tail evidence is mixed", in amber, although the tails were thin."""
+
+    interpretation = _interpret_fat_tails(-0.7192, 1.0e-6, SIGNIFICANCE)
+
+    assert interpretation.verdict == VERDICT_NOT_SUPPORTED
+    assert "not fat-tailed" in interpretation.conclusion
+    assert "mixed" not in interpretation.conclusion
+
+
+def test_autocorrelation_verdict_covers_each_outcome() -> None:
+    absent = _interpret_autocorrelation(0.40, SIGNIFICANCE)
+    present = _interpret_autocorrelation(0.001, SIGNIFICANCE)
+    missing = _interpret_autocorrelation(np.nan, SIGNIFICANCE)
+
+    assert absent == ("Consistent with absence of autocorrelation", VERDICT_SUPPORTED)
+    assert present == ("Evidence of return autocorrelation", VERDICT_NOT_SUPPORTED)
+    assert missing.verdict == VERDICT_UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    ("arch_p_value", "garch_available", "alpha", "beta", "conclusion", "verdict"),
+    [
+        (0.001, True, 0.10, 0.80, "Consistent with volatility clustering", VERDICT_SUPPORTED),
+        (
+            0.001,
+            False,
+            np.nan,
+            np.nan,
+            "ARCH evidence supports volatility clustering",
+            VERDICT_PARTIAL,
+        ),
+        (
+            0.40,
+            True,
+            0.10,
+            0.80,
+            "GARCH persistence exists, but ARCH evidence is weak",
+            VERDICT_PARTIAL,
+        ),
+        (0.40, False, np.nan, np.nan, "Volatility-clustering evidence is weak", VERDICT_NOT_SUPPORTED),
+    ],
+)
+def test_volatility_clustering_verdict_needs_both_arch_and_garch_for_full_support(
+    arch_p_value: float,
+    garch_available: bool,
+    alpha: float,
+    beta: float,
+    conclusion: str,
+    verdict: str,
+) -> None:
+    interpretation = _interpret_volatility_clustering(
+        arch_p_value, garch_available, alpha, beta, SIGNIFICANCE
+    )
+
+    assert interpretation.conclusion == conclusion
+    assert interpretation.verdict == verdict
+
+
+def test_uniform_returns_are_reported_as_thin_tailed_not_mixed() -> None:
+    """Uniform returns have excess kurtosis of -1.2, and 2,000 of them reject normality."""
+
+    returns = pd.Series(np.random.default_rng(7).uniform(-0.03, 0.03, 2000))
+
+    result = diagnose_return_series("uniform", returns)
+
+    assert result["excess_kurtosis"] < 0
+    assert result["jarque_bera_p_value"] < SIGNIFICANCE
+    assert result["fat_tail_verdict"] == VERDICT_NOT_SUPPORTED
+    assert "not fat-tailed" in result["fat_tail_conclusion"]
+
+
+def test_student_t_returns_are_reported_as_fat_tailed() -> None:
+    """A Student-t with five degrees of freedom has excess kurtosis of 6."""
+
+    returns = pd.Series(np.random.default_rng(7).standard_t(5, 4000) * 0.01)
+
+    result = diagnose_return_series("student_t", returns)
+
+    assert result["fat_tail_verdict"] == VERDICT_SUPPORTED
+    assert result["fat_tail_conclusion"] == "Consistent with fat-tailed returns"
+    for verdict_column in (
+        "autocorrelation_verdict",
+        "fat_tail_verdict",
+        "volatility_clustering_verdict",
+    ):
+        assert result[verdict_column] in VERDICT_TOKENS
+
+
+def test_a_series_too_short_to_diagnose_carries_no_verdict() -> None:
+    """Without a verdict the dashboard reports the fact as unavailable, never as a guess."""
+
+    result = diagnose_return_series("short", pd.Series(np.linspace(-0.01, 0.01, 20)))
+
+    assert result["diagnostic_status"] == "insufficient_observations"
+    assert "fat_tail_verdict" not in result
 
 
 def test_pairwise_ks_table_compares_return_distributions(tmp_path: Path) -> None:

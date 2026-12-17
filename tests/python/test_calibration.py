@@ -793,7 +793,7 @@ def test_run_calibration_writes_robustness_outputs(tmp_path: Path) -> None:
     for name in (
         "seed_robustness_summary.csv",
         "cross_seed_distribution_tests.csv",
-        "adf_stationarity_by_seed.csv",
+        "stationarity_by_seed.csv",
         "seed_convergence.csv",
         "robustness_verdicts.csv",
     ):
@@ -944,6 +944,48 @@ def test_load_calibration_settings_defaults_overrides_and_unknown_keys(
     )
     with pytest.raises(ValueError, match="Unknown key"):
         load_calibration_settings(unknown_key)
+
+
+def test_load_calibration_settings_accepts_the_former_adf_threshold_names(
+    tmp_path: Path,
+) -> None:
+    """Stationarity is now judged by ADF and KPSS; old settings files still load."""
+
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(
+        json.dumps(
+            {
+                "verdict_thresholds": {
+                    "adf_rejection_rate_pass": 0.95,
+                    "adf_rejection_rate_borderline": 0.80,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_calibration_settings(legacy)
+    assert loaded.verdict_thresholds.stationarity_rate_pass == 0.95
+    assert loaded.verdict_thresholds.stationarity_rate_borderline == 0.80
+
+    both_names = tmp_path / "both_names.json"
+    both_names.write_text(
+        json.dumps(
+            {
+                "verdict_thresholds": {
+                    "adf_rejection_rate_pass": 0.95,
+                    "stationarity_rate_pass": 0.90,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="twice"):
+        load_calibration_settings(both_names)
+
+    shipped = load_calibration_settings(
+        Path(__file__).resolve().parents[2] / "config" / "calibration" / "calibration_settings.json"
+    )
+    assert shipped.verdict_thresholds.stationarity_rate_pass == 0.90
 
 
 def test_repo_search_space_respects_cpp_constraints() -> None:

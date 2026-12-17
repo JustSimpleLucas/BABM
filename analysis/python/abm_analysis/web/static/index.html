@@ -13,6 +13,8 @@
       <span class="brand-mark">BABM</span>
       <span class="brand-title">Market statistics</span>
     </div>
+    <button type="button" class="sidebar-toggle" id="sidebar-toggle"
+            aria-expanded="false" aria-controls="sidebar">Runs</button>
     <div class="header-controls">
       <label class="control">
         <span>Phase</span>
@@ -42,8 +44,8 @@
     </div>
   </header>
 
-  <div class="layout">
-    <aside class="sidebar">
+  <div class="layout" id="layout">
+    <aside class="sidebar" id="sidebar">
       <div class="sidebar-head">
         <input type="search" id="run-search" placeholder="Filter runs…" autocomplete="off">
         <div class="sidebar-count" id="sidebar-count"></div>
@@ -75,49 +77,93 @@
       </div>
 
       <article class="run-view" id="run-view" hidden>
+        <nav class="section-nav" id="run-nav" aria-label="Sections on this page" hidden></nav>
+
         <section class="run-heading">
-          <h1 id="run-id"></h1>
+          <h1 id="run-title"></h1>
+          <div class="run-id-line">
+            <code class="run-id" id="run-id"></code>
+            <button type="button" class="link-button" id="copy-run-id">Copy ID</button>
+            <button type="button" class="link-button" id="copy-run-link">Copy link</button>
+          </div>
           <div class="run-provenance" id="run-provenance"></div>
           <div class="run-parameters" id="run-parameters"></div>
           <div class="asset-legend" id="asset-legend"></div>
         </section>
 
-        <section class="panel">
+        <section class="panel" id="section-facts">
           <div class="panel-heading">
             <h2>Stylised facts</h2>
           </div>
+          <div class="callout" id="fact-cautions" role="note" hidden></div>
           <div class="fact-grid" id="fact-grid"></div>
+          <p class="panel-note" id="fact-note"></p>
         </section>
 
-        <section id="metric-sections"></section>
+        <details class="disclosure" id="section-tables">
+          <summary>
+            <span class="disclosure-title">Metric tables</span>
+            <span class="disclosure-note">Return distribution · Serial dependence · Market outcomes</span>
+          </summary>
+          <section id="metric-sections"></section>
+        </details>
 
         <section class="panel" id="stack-panel">
           <div class="panel-heading">
             <h2>Market story</h2>
+          </div>
+          <div class="stack-toolbar" id="stack-toolbar">
             <div class="panel-controls">
-              <div class="segmented" id="price-scale" role="group" aria-label="Price scale">
-                <button type="button" data-value="level">Level</button>
-                <button type="button" data-value="indexed">Indexed</button>
+              <div class="control-group">
+                <span class="control-caption" id="price-scale-caption">Scale</span>
+                <div class="segmented" id="price-scale" role="group"
+                     aria-labelledby="price-scale-caption">
+                  <button type="button" data-value="level">Level</button>
+                  <button type="button" data-value="indexed">Indexed</button>
+                </div>
               </div>
-              <div class="segmented" id="price-smoothing" role="group"
-                   aria-label="Price smoothing" hidden></div>
-              <div class="segmented" id="price-smoothing-method" role="group"
-                   aria-label="Kind of moving average" hidden></div>
+              <div class="control-group">
+                <span class="control-caption" id="price-smoothing-caption">Smoothing</span>
+                <div class="segmented" id="price-smoothing" role="group"
+                     aria-labelledby="price-smoothing-caption" hidden></div>
+              </div>
+              <div class="control-group">
+                <span class="control-caption" id="price-smoothing-method-caption">Average</span>
+                <div class="segmented" id="price-smoothing-method" role="group"
+                     aria-labelledby="price-smoothing-method-caption" hidden></div>
+              </div>
               <button type="button" class="chip-toggle" id="raw-price-toggle"
                       aria-pressed="true" hidden
                       title="Draw the raw price faintly beneath the average">Raw price</button>
-              <div class="segmented" id="stress-definition" role="group"
-                   aria-label="Stress is defined by">
-                <button type="button" data-value="volatility">Volatility</button>
-                <button type="button" data-value="drawdown">Drawdown</button>
-                <button type="button" data-value="either">Either</button>
+              <div class="control-group">
+                <span class="control-caption" id="stress-definition-caption">Stress by</span>
+                <div class="segmented" id="stress-definition" role="group"
+                     aria-labelledby="stress-definition-caption">
+                  <button type="button" data-value="volatility">Volatility</button>
+                  <button type="button" data-value="drawdown">Drawdown</button>
+                  <button type="button" data-value="either">Either</button>
+                </div>
               </div>
-              <div class="segmented" id="focus-asset" role="group"
-                   aria-label="Market in focus" hidden></div>
+              <div class="control-group">
+                <span class="control-caption" id="focus-asset-caption">Market</span>
+                <div class="segmented" id="focus-asset" role="group"
+                     aria-labelledby="focus-asset-caption" hidden></div>
+              </div>
+              <div class="control-group" id="flow-window-group" hidden>
+                <span class="control-caption" id="flow-window-caption">Flow window</span>
+                <div class="segmented" id="flow-window" role="group"
+                     aria-labelledby="flow-window-caption"></div>
+              </div>
             </div>
           </div>
           <div class="row-toggles" id="row-toggles" role="group" aria-label="Rows shown"></div>
-          <div class="chart" id="chart-stack"></div>
+          <div class="stack-body">
+            <div class="stack-main">
+              <div class="chart" id="chart-stack"></div>
+            </div>
+            <aside class="stack-readout" id="stack-readout" role="region"
+                   aria-label="Values at the hovered step"></aside>
+          </div>
           <p class="panel-message" id="stack-message" hidden></p>
           <div class="stack-rule" id="smoothing-note" hidden></div>
           <div class="stack-rule" id="stack-rule"></div>
@@ -142,6 +188,8 @@
         <section class="panel" id="cross-asset-panel" hidden>
           <div class="panel-heading">
             <h2>Cross-asset</h2>
+            <div class="panel-chips" id="cross-asset-settings" role="group"
+                 aria-label="Settings this panel was computed with"></div>
           </div>
           <div class="metric-grid" id="cross-asset-metrics"></div>
           <div class="panel-pair">
@@ -150,7 +198,7 @@
           </div>
         </section>
 
-        <div class="panel-pair">
+        <div class="panel-pair" id="section-distribution">
           <section class="panel">
             <div class="panel-heading">
               <h2>Return distribution</h2>
@@ -187,6 +235,7 @@
             <h2>Agents</h2>
           </div>
           <div class="metric-grid" id="agent-metrics"></div>
+          <p class="table-caption" id="agent-table-caption" hidden></p>
           <div class="table-scroll" id="agent-table"></div>
           <div class="chart" id="chart-agent-wealth"></div>
           <div class="agent-map" id="agent-map" hidden>
@@ -208,6 +257,8 @@
       </article>
 
       <article class="cohort-view" id="cohort-view" hidden>
+        <nav class="section-nav" id="cohort-nav" aria-label="Sections on this page" hidden></nav>
+
         <section class="run-heading">
           <h1 id="cohort-title"></h1>
           <div class="run-provenance" id="cohort-summary"></div>
@@ -215,17 +266,18 @@
           <div class="asset-legend" id="cohort-asset-legend"></div>
         </section>
 
-        <section class="panel">
+        <section class="panel" id="section-verdicts">
           <div class="panel-heading">
             <h2>Robustness verdicts</h2>
             <div class="segmented" id="cohort-asset" role="group" aria-label="Market"></div>
           </div>
+          <div class="callout" id="verdict-shortfall" role="note" hidden></div>
           <div class="verdict-summary" id="verdict-summary"></div>
           <div class="table-scroll" id="verdict-table"></div>
           <p class="panel-message" id="verdict-message" hidden></p>
         </section>
 
-        <section class="panel">
+        <section class="panel" id="section-cohort-facts">
           <div class="panel-heading">
             <h2>Stylised facts across seeds</h2>
           </div>
@@ -234,7 +286,7 @@
 
         <section id="cohort-metric-sections"></section>
 
-        <section class="panel">
+        <section class="panel" id="section-paths">
           <div class="panel-heading">
             <h2>Price histories across seeds</h2>
             <div class="panel-controls">
@@ -248,7 +300,7 @@
           <p class="panel-message" id="paths-message" hidden></p>
         </section>
 
-        <section class="panel">
+        <section class="panel" id="section-convergence">
           <div class="panel-heading">
             <h2>Seed convergence</h2>
             <div class="segmented" id="convergence-metric" role="group"
@@ -258,7 +310,7 @@
           <p class="panel-message" id="convergence-message" hidden></p>
         </section>
 
-        <div class="panel-pair">
+        <div class="panel-pair" id="section-spread">
           <section class="panel">
             <div class="panel-heading">
               <h2>Per-seed spread</h2>
@@ -282,14 +334,18 @@
       </article>
 
       <article class="calibration-view" id="calibration-view" hidden>
+        <nav class="section-nav" id="calibration-nav" aria-label="Sections on this page" hidden></nav>
+
         <section class="run-heading">
           <h1 id="calibration-title"></h1>
           <div class="run-parameters" id="calibration-chips"></div>
         </section>
 
         <div class="metric-grid" id="calibration-metrics"></div>
+        <div class="callout" id="calibration-cautions" role="note"
+             aria-label="Read before quoting this study" hidden></div>
 
-        <section class="panel">
+        <section class="panel" id="section-progress">
           <div class="panel-heading">
             <h2>Search progress</h2>
           </div>
@@ -297,7 +353,7 @@
           <p class="panel-message" id="calibration-progress-message" hidden></p>
         </section>
 
-        <section class="panel">
+        <section class="panel" id="section-score">
           <div class="panel-heading">
             <h2>What the score is made of</h2>
             <div class="segmented" id="decomposition-order" role="group"
@@ -311,7 +367,7 @@
           <div class="table-scroll" id="calibration-levels"></div>
         </section>
 
-        <section class="panel">
+        <section class="panel" id="section-parameters">
           <div class="panel-heading">
             <h2>Parameters against score</h2>
           </div>
@@ -319,7 +375,7 @@
           <p class="panel-message" id="calibration-parameters-message" hidden></p>
         </section>
 
-        <section class="panel">
+        <section class="panel" id="section-candidates">
           <div class="panel-heading">
             <h2>Validated candidates</h2>
           </div>

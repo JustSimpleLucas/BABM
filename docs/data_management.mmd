@@ -39,7 +39,7 @@ flowchart LR
         compressCli["abm_analysis compress in-place gzip of large run CSVs"]
         seedReplication["abm_analysis replicate seed runner"]
         calibrateCli["abm_analysis calibrate Optuna search with seed-averaged scoring and seed-robust candidate validation"]
-        seedRobustnessTables["robustness_reports/latest_seed_robustness CSV tables: cross-seed tests, ADF, convergence, and verdicts"]
+        seedRobustnessTables["robustness_reports/latest_seed_robustness CSV tables per condition and asset: block-permutation cross-seed tests, ADF+KPSS stationarity, convergence, and verdicts"]
         holdoutTables["holdout_validation out-of-sample comparison against held-back benchmark series"]
         benchmarkImport["empirical benchmark CSV and manifest import"]
         inspectRun["db inspect-run provenance summary"]

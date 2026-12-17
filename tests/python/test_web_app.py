@@ -22,7 +22,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from abm_analysis.statistics.agents import build_agent_summary_statistics
+from abm_analysis.statistics.agents import AGENT_FAMILY_COLUMN, build_agent_summary_statistics
 from abm_analysis.statistics.diagnostics import (
     run_asset_stylised_fact_diagnostics,
     run_stylised_fact_diagnostics,
@@ -39,9 +39,9 @@ from abm_test_helpers import (
 )
 
 
-#: The four tokens ``_classify_conclusion`` can produce. The synthetic fixtures
-#: draw returns independently of price, so a test may assert membership here but
-#: never a particular verdict.
+#: The four verdict tokens ``statistics.diagnostics`` can produce. The synthetic
+#: fixtures draw returns independently of price, so a test may assert membership
+#: here but never a particular verdict.
 VERDICT_TOKENS = {"supported", "partial", "not-supported", "unavailable"}
 
 SYNTHETIC_RUN_ID = "20260427143012_1_1_0_1_20_30_5_2_180_66"
@@ -409,6 +409,27 @@ def test_cross_asset_panel_requires_two_markets(multi_asset_run: Path, data_root
     assert build_run_view(single_asset_run(data_root))["cross_asset"]["available"] is False
 
 
+def test_cross_asset_settings_are_kept_apart_from_the_results(multi_asset_run: Path) -> None:
+    """A value the run was configured with is not a finding, so it is not a result tile."""
+
+    cross_asset = build_run_view(multi_asset_run)["cross_asset"]
+
+    settings = {entry["label"]: entry for entry in cross_asset["settings"]}
+    assert set(settings) == {"Configured fundamental ρ", "Rolling window (steps)"}
+    assert settings["Configured fundamental ρ"]["value"] == pytest.approx(0.3)
+    assert settings["Rolling window (steps)"]["value"] == cross_asset["window"]
+    assert {entry["source"] for entry in settings.values()} == {"run configuration"}
+
+    results = {entry["label"] for entry in cross_asset["metrics"]}
+    assert results == {
+        "Mean realised correlation",
+        "Minimum correlation",
+        "Maximum correlation",
+        "Final price ratio",
+    }
+    assert all(entry["source"] != "run configuration" for entry in cross_asset["metrics"])
+
+
 def test_multi_asset_payload_is_json_serialisable(multi_asset_run: Path) -> None:
     encoded = json.dumps(build_run_view(multi_asset_run))
 
@@ -545,6 +566,7 @@ def test_agent_panel_reports_absence_without_failing(data_root: Path) -> None:
     assert agents["available"] is False
     assert agents["message"]
     assert agents["rows"] == []
+    assert agents["family_rows"] == []
     assert agents["wealth_distribution"]["available"] is False
     # The Gini is a simulator scalar, so it survives the snapshot's absence.
     assert any(metric["label"] == "Wealth Gini (final)" for metric in agents["metrics"])
@@ -666,6 +688,68 @@ def test_wealth_densities_are_offered_by_family_on_the_same_bins(data_root: Path
     assert by_label["chartist_momentum"]["family"] == "chartist"
     for entry in distribution["families"]:
         assert len(entry["density"]) == len(distribution["bin_centre"])
+
+
+def test_agent_summary_can_group_by_family(data_root: Path) -> None:
+    run_dir = single_asset_run(data_root)
+    _write_chartist_variants(run_dir)
+
+    by_rule = build_agent_summary_statistics(run_dir.parent, [run_dir.name])
+    by_family = build_agent_summary_statistics(run_dir.parent, [run_dir.name], by_family=True)
+
+    # Without the option nothing changes: one row per recorded rule.
+    assert AGENT_FAMILY_COLUMN not in by_rule.columns
+    assert len(by_rule) == 3
+    counts = dict(zip(by_family[AGENT_FAMILY_COLUMN], by_family["agent_count"], strict=True))
+    assert counts == {"fundamentalist": 5, "chartist": 7}
+
+
+def test_agent_table_is_offered_by_rule_and_by_family(data_root: Path) -> None:
+    """The table follows the Strategies switch, so the payload carries both groupings."""
+
+    run_dir = single_asset_run(data_root)
+    _write_chartist_variants(run_dir)
+
+    agents = build_run_view(run_dir)["agents"]
+
+    by_rule = {row["strategy"]: row for row in agents["rows"]}
+    by_family = {row["strategy"]: row for row in agents["family_rows"]}
+    assert set(by_rule) == {"fundamentalist", "chartist_momentum", "chartist_breakout"}
+    assert set(by_family) == {"fundamentalist", "chartist"}
+    assert sum(row["agent_count"] for row in agents["family_rows"]) == agents["agent_count"]
+    # The fundamentalists are one rule and one family, so both tables describe the
+    # same agents and must give the same numbers.
+    assert by_family["fundamentalist"] == by_rule["fundamentalist"]
+
+
+def test_family_rows_pool_the_agents_rather_than_averaging_rules(data_root: Path) -> None:
+    run_dir = single_asset_run(data_root)
+    _write_chartist_variants(run_dir)
+
+    family = {
+        row["strategy"]: row for row in build_run_view(run_dir)["agents"]["family_rows"]
+    }["chartist"]
+
+    snapshot = pd.read_csv(run_dir / "agents_final.csv")
+    chartist_wealth = snapshot.loc[
+        snapshot["current_strategy_type"].str.startswith("chartist"), "final_wealth"
+    ]
+    assert family["agent_count"] == len(chartist_wealth) == 7
+    assert family["final_wealth_mean"] == pytest.approx(chartist_wealth.mean())
+    assert family["final_wealth_median"] == pytest.approx(chartist_wealth.median())
+    assert family["final_wealth_std"] == pytest.approx(chartist_wealth.std(ddof=1))
+
+
+def test_family_rows_equal_rule_rows_when_no_strategy_is_recorded(data_root: Path) -> None:
+    run_dir = single_asset_run(data_root)
+    snapshot = pd.read_csv(run_dir / "agents_final.csv")
+    snapshot = snapshot.drop(columns=["initial_strategy_type", "current_strategy_type"])
+    snapshot.to_csv(run_dir / "agents_final.csv", index=False)
+
+    agents = build_run_view(run_dir)["agents"]
+
+    assert [row["strategy"] for row in agents["rows"]] == ["all agents"]
+    assert agents["family_rows"] == agents["rows"]
 
 
 def test_social_map_ships_every_agent_with_its_colourings(data_root: Path) -> None:
@@ -825,16 +909,16 @@ def test_a_changed_control_separates_conditions(cohort_root: Path) -> None:
 def test_cohort_numbers_are_the_exported_numbers(cohort_root: Path) -> None:
     """The panel and ``robustness_reports/`` must not be able to disagree.
 
-    The dashboard asks for per-asset diagnostics and the CSV export does not, so
-    the two are compared through the frame builder they share rather than by
-    reading the files: same runs, same call, same aggregate cells.
+    Both are built by the same frame builder over per-asset diagnostics, so the
+    two are compared through that builder rather than by reading the files:
+    same runs, same call, same aggregate cells.
     """
 
     from abm_analysis.exports.seed_robustness import build_seed_robustness_frames
     from abm_analysis.web.cohort_view import build_cohort_view
 
     run_dirs = cohort_dirs(cohort_root, PROSPECT_ON_RUN_IDS)
-    frames = build_seed_robustness_frames(run_dirs, per_asset=True)
+    frames = build_seed_robustness_frames(run_dirs)
     payload = build_cohort_view(run_dirs)
 
     summary_row = frames.seed_robustness.iloc[0]
@@ -895,6 +979,72 @@ def test_success_rates_count_seeds_not_percentages(cohort_root: Path) -> None:
             assert entry["successes"] == pytest.approx(entry["rate"] * entry["runs"], abs=0.5)
 
 
+def test_a_success_rate_below_the_minimum_seeds_keeps_its_count_but_is_not_a_verdict(
+    cohort_root: Path,
+) -> None:
+    """Three seeds are below the five the verdict tables need: no colour, but the count stays."""
+
+    client = TestClient(create_app(cohort_root))
+
+    payload = client.get("/api/cohort", params=cohort_paths(PROSPECT_ON_RUN_IDS)).json()
+
+    condition_id = payload["conditions"][0]["condition_id"]
+    asset = payload["assets"]["names"][0]
+    assert payload["verdict_minimum_seeds"] == 5
+    for fact in payload["success_rates"]:
+        entry = fact["assets"][asset][condition_id]
+        assert entry["seeds"] == 3
+        assert entry["sufficient"] is False
+        assert entry["verdict"] == "unavailable"
+        assert entry["runs"] == 3
+
+
+def test_a_success_rate_with_enough_seeds_is_classed_as_a_verdict(tmp_path: Path) -> None:
+    root = tmp_path / "five_seeds"
+    experiment_dir = root / "experiments" / "treatment"
+    experiment_dir.mkdir(parents=True)
+    run_ids = [f"2026050110000{seed}_1_0_0_0_20_30_5_2_180_{seed}" for seed in range(21, 26)]
+    for seed, run_id in zip(range(21, 26), run_ids):
+        write_synthetic_run(experiment_dir / run_id, run_id, seed, 0.0)
+    client = TestClient(create_app(root))
+
+    payload = client.get("/api/cohort", params=cohort_paths(tuple(run_ids))).json()
+
+    condition_id = payload["conditions"][0]["condition_id"]
+    asset = payload["assets"]["names"][0]
+    for fact in payload["success_rates"]:
+        entry = fact["assets"][asset][condition_id]
+        assert entry["seeds"] == 5
+        assert entry["sufficient"] is True
+        if entry["rate"] is not None:
+            assert entry["verdict"] in VERDICT_TOKENS - {"unavailable"}
+
+
+def test_a_condition_with_one_seed_reports_no_dispersion(cohort_root: Path) -> None:
+    """One run has no spread to estimate; the page must not be sent a zero for it."""
+
+    client = TestClient(create_app(cohort_root))
+    one_seed_each = PROSPECT_ON_RUN_IDS[:1] + PROSPECT_OFF_RUN_IDS[:1]
+
+    payload = client.get("/api/cohort", params=cohort_paths(one_seed_each)).json()
+
+    assert payload["condition_count"] == 2
+    asset = payload["assets"]["names"][0]
+    reported = 0
+    for group in payload["metric_groups"]:
+        for metric in group["metrics"]:
+            for cell in metric["values"][asset].values():
+                if cell is None:
+                    continue
+                assert cell["count"] == 1
+                assert cell["mean"] is not None
+                assert cell["std"] is None
+                assert cell["cov"] is None
+                assert cell["ci_half_width"] is None
+                reported += 1
+    assert reported >= 5, "the comparison table reported almost nothing"
+
+
 def test_verdicts_are_labelled_by_condition_not_by_summary_row(cohort_root: Path) -> None:
     """``Condition 3`` would name a row the reader was never shown."""
 
@@ -910,6 +1060,10 @@ def test_verdicts_are_labelled_by_condition_not_by_summary_row(cohort_root: Path
     for card in payload["verdicts"]:
         assert card["token"] in VERDICT_TOKENS
         assert not card["criterion"].startswith("Condition ")
+        # Every criterion, the distribution and stationarity tests included,
+        # is judged inside one condition; none is pooled over the cohort.
+        assert card["scope"], card["criterion"]
+    assert any("separately for each condition" in note for note in payload["notes"])
 
 
 def test_interface_files_are_revalidated_on_every_load(tmp_path: Path) -> None:

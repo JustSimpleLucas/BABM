@@ -7,10 +7,12 @@ markets by construction — so the dashboard reports outcomes broken down by the
 strategy each agent was running at the end of the simulation.
 
 The per-strategy aggregation is
-``statistics.agents.build_agent_summary_statistics``, the same function that
-writes the exported agent tables, so the two cannot disagree. No Gini is
-computed here: the authoritative implementation is the simulator's, and its
-result is read from ``summary_metrics.csv``.
+``statistics.agents.build_agent_summary_statistics``, so the dashboard carries no
+second implementation of it. It is run twice: once per recorded rule, and once
+per strategy family with every family's statistics pooled over its agents, so the
+table can follow the interface's ``Strategies`` switch like every chart beside
+it. No Gini is computed here: the authoritative implementation is the
+simulator's, and its result is read from ``summary_metrics.csv``.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import pandas as pd
 
 from abm_analysis.archive.archives import RunArchive
 from abm_analysis.statistics.agents import (
+    AGENT_FAMILY_COLUMN,
     AGENT_STRATEGY_COLUMN_CANDIDATES,
     build_agent_summary_statistics,
     strategy_family,
@@ -92,12 +95,16 @@ def build_agent_view(
             "metrics": [gini],
             "columns": [],
             "rows": [],
+            "family_rows": [],
             "wealth_distribution": {"available": False},
             "social_map": {"available": False},
         }
 
     strategy_column = _strategy_column(agents)
     summary = build_agent_summary_statistics(archive.run_dir.parent, [archive.run_id])
+    family_summary = build_agent_summary_statistics(
+        archive.run_dir.parent, [archive.run_id], by_family=True
+    )
 
     return {
         "available": True,
@@ -110,6 +117,11 @@ def build_agent_view(
             for key, label, number_format in STRATEGY_TABLE_COLUMNS
         ],
         "rows": _strategy_rows(summary, strategy_column),
+        # The same columns with the rules pooled into families. A snapshot that
+        # records no strategy has one population-wide row, the same in both.
+        "family_rows": _strategy_rows(
+            family_summary, AGENT_FAMILY_COLUMN if strategy_column else None
+        ),
         "wealth_distribution": _wealth_distribution(agents, strategy_column),
         "social_map": _social_map(agents, strategy_column),
     }

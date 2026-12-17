@@ -9,7 +9,10 @@ import subprocess
 import tempfile
 from typing import Any
 
-from abm_analysis.statistics.robustness_verdicts import VerdictThresholds
+from abm_analysis.statistics.robustness_verdicts import (
+    LEGACY_THRESHOLD_NAMES,
+    VerdictThresholds,
+)
 
 from .constants import CONFIG_KEY_PATTERN
 from .models import BudgetSettings, CalibrationSettings, RankingSettings, ScoreWeights
@@ -201,6 +204,12 @@ _SETTINGS_SECTIONS = {
     "budget": BudgetSettings,
 }
 
+# Keys renamed since earlier settings files were written, per section. An old
+# key sets the field that replaced it, so a past study's settings still load.
+_LEGACY_SETTINGS_KEYS = {
+    "verdict_thresholds": LEGACY_THRESHOLD_NAMES,
+}
+
 def load_calibration_settings(path: Path | str | None) -> CalibrationSettings:
     """Load calibration settings from JSON; ``None`` returns pure defaults.
 
@@ -208,7 +217,9 @@ def load_calibration_settings(path: Path | str | None) -> CalibrationSettings:
     ``score_weights``, ``verdict_thresholds``, ``ranking``, and ``budget``
     sections, each holding only keys named after that dataclass's fields.
     Unknown sections or keys are rejected so typos never silently fall back
-    to defaults.
+    to defaults. Keys renamed since a settings file was written (for example
+    ``adf_rejection_rate_pass``, now ``stationarity_rate_pass``) are accepted
+    under their old names.
     """
 
     if path is None:
@@ -233,6 +244,7 @@ def load_calibration_settings(path: Path | str | None) -> CalibrationSettings:
             raise ValueError(
                 f"Calibration settings section '{section_name}' must be a JSON object."
             )
+        raw_section = _rename_legacy_keys(section_name, raw_section)
         field_types = {
             field.name: field.type for field in dataclass_fields(section_type)
         }
@@ -249,6 +261,21 @@ def load_calibration_settings(path: Path | str | None) -> CalibrationSettings:
         sections[section_name] = section_type(**coerced)
 
     return CalibrationSettings(**sections)
+
+def _rename_legacy_keys(section_name: str, raw_section: dict[str, object]) -> dict[str, object]:
+    """Map a section's renamed keys onto their current field names."""
+
+    renames = _LEGACY_SETTINGS_KEYS.get(section_name, {})
+    renamed: dict[str, object] = {}
+    for key, value in raw_section.items():
+        current = renames.get(key, key)
+        if current in renamed:
+            raise ValueError(
+                f"Calibration settings section '{section_name}' sets '{current}' "
+                f"twice (once under its old name '{key}')."
+            )
+        renamed[current] = value
+    return renamed
 
 def suggest_trial_parameters(
     trial: Any,

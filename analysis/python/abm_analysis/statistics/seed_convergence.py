@@ -15,7 +15,10 @@ import math
 import numpy as np
 import pandas as pd
 
-from abm_analysis.statistics.robustness import merge_run_and_diagnostic_metrics
+from abm_analysis.statistics.robustness import (
+    merge_run_and_diagnostic_metrics,
+    student_t_critical_value,
+)
 
 
 # Headline metrics whose ensemble precision justifies the replication count.
@@ -27,10 +30,6 @@ CONVERGENCE_METRICS = (
     "excess_kurtosis",
     "max_drawdown",
 )
-
-# Two-sided 95% normal critical value, matching the confidence intervals in
-# ``abm_analysis.statistics.robustness._aggregate_metric`` so both tables agree.
-NORMAL_95_CRITICAL_VALUE = 1.96
 
 # Relative half-widths are undefined when the running mean is numerically
 # zero; this guard mirrors the coefficient-of-variation guard in
@@ -54,7 +53,10 @@ def build_seed_convergence_table(
     Returns a long-format table with one row per (metric, seed_count):
     ``metric, seed_count, newest_seed, running_mean, running_std,
     ci95_half_width, relative_ci95_half_width``. The standard deviation uses
-    ``ddof=1`` and is undefined (NaN) at ``seed_count=1``.
+    ``ddof=1`` and is undefined (NaN) at ``seed_count=1``. The half-width uses
+    the Student-t critical value with ``seed_count - 1`` degrees of freedom,
+    the same interval as ``abm_analysis.statistics.robustness._aggregate_metric``,
+    so the convergence path ends exactly on the summary table's interval.
     """
 
     if runs_index.empty or "run_id" not in runs_index.columns:
@@ -82,7 +84,7 @@ def build_seed_convergence_table(
             running_mean = float(np.mean(window))
             running_std = float(np.std(window, ddof=1)) if count > 1 else np.nan
             half_width = (
-                NORMAL_95_CRITICAL_VALUE * running_std / math.sqrt(count)
+                student_t_critical_value(count) * running_std / math.sqrt(count)
                 if count > 1
                 else np.nan
             )

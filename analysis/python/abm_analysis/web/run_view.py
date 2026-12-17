@@ -40,7 +40,12 @@ from abm_analysis.archive.archives import build_run_archive
 from abm_analysis.archive.data import read_csv_if_exists
 from abm_analysis.archive.run_ids import parse_run_id
 from abm_analysis.archive.timeseries import load_step_timeseries
-from abm_analysis.statistics.diagnostics import LJUNG_BOX_LAGS, SIGNIFICANCE_LEVEL
+from abm_analysis.statistics.diagnostics import (
+    LJUNG_BOX_LAGS,
+    SIGNIFICANCE_LEVEL,
+    VERDICT_TOKENS,
+    VERDICT_UNAVAILABLE,
+)
 from abm_analysis.web.agent_view import build_agent_view
 from abm_analysis.web.asset_view import (
     AssetContext,
@@ -63,18 +68,6 @@ from abm_analysis.web.metrics import (
 from abm_analysis.web.order_flow_view import build_order_flow_view
 from abm_analysis.web.protagonist_view import build_protagonist_view
 from abm_analysis.web.serialisation import json_safe, numeric_or_none
-
-
-#: Conclusions from ``statistics.diagnostics`` that mean the stylised fact was
-#: reproduced. Matching on the exact strings keeps the interface's verdict
-#: colouring tied to the diagnostic module rather than to keyword guessing.
-SUPPORTING_CONCLUSIONS = frozenset(
-    {
-        "Consistent with absence of autocorrelation",
-        "Consistent with fat-tailed returns",
-        "Consistent with volatility clustering",
-    }
-)
 
 
 def build_run_view(
@@ -407,11 +400,13 @@ def _build_stylised_facts(
     a result in itself and must not be collapsed into a single verdict.
     """
 
+    # Each fact's diagnostics keys share a prefix: ``<prefix>_conclusion`` is the
+    # sentence shown on the card and ``<prefix>_verdict`` the token that colours it.
     definitions = [
         (
             "Absence of linear autocorrelation",
             "Raw log returns show no exploitable linear dependence.",
-            "autocorrelation_conclusion",
+            "autocorrelation",
             [
                 ("Ljung–Box min p-value", "minimum_ljung_box_p_value", "p_value"),
                 ("Rejects no autocorrelation", "ljung_box_rejects_no_autocorrelation", "flag"),
@@ -420,7 +415,7 @@ def _build_stylised_facts(
         (
             "Fat tails",
             "Returns are leptokurtic relative to a Gaussian.",
-            "fat_tail_conclusion",
+            "fat_tail",
             [
                 ("Excess kurtosis", "excess_kurtosis", "decimal"),
                 ("Jarque–Bera p-value", "jarque_bera_p_value", "p_value"),
@@ -429,7 +424,7 @@ def _build_stylised_facts(
         (
             "Volatility clustering",
             "Large moves follow large moves, of either sign.",
-            "volatility_clustering_conclusion",
+            "volatility_clustering",
             [
                 ("ARCH-LM min p-value", "minimum_arch_lm_p_value", "p_value"),
                 ("GARCH persistence α+β", "garch_persistence", "decimal"),
@@ -438,14 +433,13 @@ def _build_stylised_facts(
     ]
 
     facts: list[dict[str, Any]] = []
-    for fact, expectation, conclusion_key, evidence_keys in definitions:
+    for fact, expectation, prefix, evidence_keys in definitions:
         per_asset: dict[str, Any] = {}
         for name in context.names:
             row = diagnostics_by_asset.get(name, {})
-            conclusion = row.get(conclusion_key)
             per_asset[name] = {
-                "conclusion": conclusion,
-                "verdict": _classify_conclusion(conclusion),
+                "conclusion": row.get(f"{prefix}_conclusion"),
+                "verdict": _verdict_token(row.get(f"{prefix}_verdict")),
                 "evidence": [
                     evidence(label, row.get(key), number_format)
                     for label, key, number_format in evidence_keys
@@ -455,21 +449,13 @@ def _build_stylised_facts(
     return facts
 
 
-def _classify_conclusion(conclusion: Any) -> str:
-    """Reduce a diagnostic conclusion to a token the interface can colour.
+def _verdict_token(token: Any) -> str:
+    """Return a verdict token the interface can colour, or ``unavailable``.
 
-    ``supported`` means the stylised fact was reproduced, ``partial`` that only
-    part of the evidence points that way, ``not-supported`` that it did not, and
-    ``unavailable`` that the test could not run on this series.
+    The tokens come from ``statistics.diagnostics``, which decides them from the
+    test results themselves. A missing or unrecognised value — a diagnostic that
+    could not run, which sets no verdict — is reported as ``unavailable`` rather
+    than guessed from the wording of a conclusion.
     """
 
-    if not isinstance(conclusion, str) or not conclusion:
-        return "unavailable"
-    if conclusion in SUPPORTING_CONCLUSIONS:
-        return "supported"
-    lowered = conclusion.lower()
-    if "unavailable" in lowered:
-        return "unavailable"
-    if "but" in lowered or "supports" in lowered:
-        return "partial"
-    return "not-supported"
+    return token if isinstance(token, str) and token in VERDICT_TOKENS else VERDICT_UNAVAILABLE

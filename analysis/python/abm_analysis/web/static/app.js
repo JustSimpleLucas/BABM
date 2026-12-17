@@ -50,6 +50,22 @@ const state = {
   stressDefinition: 'volatility',
   focusAsset: null,
   hiddenRows: new Set(),
+  // The window the order-flow bars are summed over, in drawn steps. Null means
+  // "the one the server recommends for this run", which is what every run opens on.
+  flowWindowBars: null,
+  // The rows the market story drew last, in order, which its hover readout reads
+  // its labels and ordering from, and the step the readout last wrote (so a
+  // pointer moving within one step does not rewrite it).
+  stackRows: [],
+  readoutStep: null,
+  // Whether the metric-tables disclosure is open; kept across runs.
+  tablesOpen: false,
+  // View settings read from the URL hash that the next run (or cohort) render applies
+  // once, after its per-run defaults, and the paths of the cohort on screen (the
+  // ticked paths can move on without a new comparison).
+  pendingRunView: null,
+  pendingCohortAsset: null,
+  cohortPaths: [],
   flowMatrixMode: 'share',
   mapColour: 'opinion',
   // Cohort fan chart.
@@ -63,6 +79,13 @@ const state = {
 };
 
 const elements = {
+  layout: document.getElementById('layout'),
+  sidebarToggle: document.getElementById('sidebar-toggle'),
+  runTitle: document.getElementById('run-title'),
+  copyRunId: document.getElementById('copy-run-id'),
+  copyRunLink: document.getElementById('copy-run-link'),
+  tablesSection: document.getElementById('section-tables'),
+  stackReadout: document.getElementById('stack-readout'),
   archiveRoot: document.getElementById('archive-root'),
   phaseSelect: document.getElementById('phase-select'),
   priceColumnSelect: document.getElementById('price-column-select'),
@@ -77,10 +100,14 @@ const elements = {
   runParameters: document.getElementById('run-parameters'),
   assetLegend: document.getElementById('asset-legend'),
   factGrid: document.getElementById('fact-grid'),
+  factCautions: document.getElementById('fact-cautions'),
+  factNote: document.getElementById('fact-note'),
   metricSections: document.getElementById('metric-sections'),
   crossAssetPanel: document.getElementById('cross-asset-panel'),
   crossAssetMetrics: document.getElementById('cross-asset-metrics'),
+  crossAssetSettings: document.getElementById('cross-asset-settings'),
   agentMetrics: document.getElementById('agent-metrics'),
+  agentTableCaption: document.getElementById('agent-table-caption'),
   agentTable: document.getElementById('agent-table'),
   agentMessage: document.getElementById('agent-message'),
   protagonistIdentity: document.getElementById('protagonist-identity'),
@@ -103,6 +130,7 @@ const elements = {
   conditionLegend: document.getElementById('condition-legend'),
   cohortAssetLegend: document.getElementById('cohort-asset-legend'),
   cohortAsset: document.getElementById('cohort-asset'),
+  verdictShortfall: document.getElementById('verdict-shortfall'),
   verdictSummary: document.getElementById('verdict-summary'),
   verdictTable: document.getElementById('verdict-table'),
   verdictMessage: document.getElementById('verdict-message'),
@@ -118,6 +146,8 @@ const elements = {
   studyList: document.getElementById('study-list'),
   stressDefinition: document.getElementById('stress-definition'),
   focusAsset: document.getElementById('focus-asset'),
+  flowWindowGroup: document.getElementById('flow-window-group'),
+  flowWindow: document.getElementById('flow-window'),
   rowToggles: document.getElementById('row-toggles'),
   stackMessage: document.getElementById('stack-message'),
   stackRule: document.getElementById('stack-rule'),
@@ -135,6 +165,7 @@ const elements = {
   calibrationTitle: document.getElementById('calibration-title'),
   calibrationChips: document.getElementById('calibration-chips'),
   calibrationMetrics: document.getElementById('calibration-metrics'),
+  calibrationCautions: document.getElementById('calibration-cautions'),
   calibrationProgressMessage: document.getElementById('calibration-progress-message'),
   decompositionOrder: document.getElementById('decomposition-order'),
   calibrationDecompositionMessage: document.getElementById('calibration-decomposition-message'),
@@ -518,6 +549,301 @@ function showView(name) {
   elements.runView.hidden = name !== 'run';
   elements.cohortView.hidden = name !== 'cohort';
   elements.calibrationView.hidden = name !== 'calibration';
+  publishStickyHeights();
+}
+
+/* ------------------------------------------------------------- page chrome
+ *
+ * The parts of the page that stay put or point elsewhere: the sticky header, each
+ * page's section navigator and the market-story toolbar, and the drawer that holds
+ * the run list in a narrow window. */
+
+/**
+ * Keep the CSS variables that position sticky elements equal to the real heights of
+ * the chrome above them.
+ *
+ * The header wraps in a narrow window and the navigator and the toolbar grow with
+ * their content, so fixed offsets would leave one sticky element sliding under
+ * another. A header that is not sticky (narrow windows) contributes no height.
+ */
+let publishStickyHeights = () => {};
+
+function trackStickyHeights() {
+  const root = document.documentElement;
+  const header = document.querySelector('.app-header');
+  const displayedHeight = (selector) => {
+    const element = Array.from(document.querySelectorAll(selector)).find(
+      (candidate) => candidate.offsetParent !== null
+    );
+    return element ? element.offsetHeight : 0;
+  };
+  // Also called directly whenever the page changes what chrome it shows (a view
+  // switch, a rebuilt navigator), so correctness does not rest on when the browser
+  // chooses to deliver the observer's callbacks; the observer covers the rest, such
+  // as the header wrapping when the window is resized.
+  publishStickyHeights = () => {
+    const stuck = getComputedStyle(header).position === 'sticky';
+    root.style.setProperty('--header-height', stuck ? `${header.offsetHeight}px` : '0px');
+    root.style.setProperty('--section-nav-height', `${displayedHeight('.section-nav')}px`);
+    root.style.setProperty('--stack-toolbar-height', `${displayedHeight('.stack-toolbar')}px`);
+  };
+  const observer = new ResizeObserver(() => publishStickyHeights());
+  [header, ...document.querySelectorAll('.section-nav, .stack-toolbar')].forEach((element) =>
+    observer.observe(element)
+  );
+  window.addEventListener('resize', () => publishStickyHeights());
+  publishStickyHeights();
+}
+
+//: The sections each page offers in its navigator, in page order, as
+//: [label, element id, optional test of whether the run has the section]. A section
+//: whose element is hidden, or that fails its test — no ledger, a single market, no
+//: protagonist — is left out, so a chip never leads nowhere.
+const SECTION_NAVIGATION = {
+  run: {
+    nav: 'run-nav',
+    items: [
+      ['Facts', 'section-facts'],
+      ['Tables', 'section-tables'],
+      ['Market story', 'stack-panel'],
+      ['Counterparties', 'flow-panel'],
+      ['Cross-asset', 'cross-asset-panel'],
+      ['Distribution', 'section-distribution'],
+      ['Protagonist', 'protagonist-panel', () => Boolean(state.view && state.view.protagonist.available)],
+      ['Agents', 'agent-panel', () => Boolean(state.view && state.view.agents.available)],
+    ],
+  },
+  cohort: {
+    nav: 'cohort-nav',
+    items: [
+      ['Verdicts', 'section-verdicts'],
+      ['Stylised facts', 'section-cohort-facts'],
+      ['Tables', 'cohort-metric-sections'],
+      ['Price histories', 'section-paths'],
+      ['Convergence', 'section-convergence'],
+      ['Spread', 'section-spread'],
+    ],
+  },
+  calibration: {
+    nav: 'calibration-nav',
+    items: [
+      ['Progress', 'section-progress'],
+      ['Score', 'section-score'],
+      ['Parameters', 'section-parameters'],
+      ['Candidates', 'section-candidates'],
+    ],
+  },
+};
+
+/** Build one page's navigator from the sections it has on screen. */
+function renderSectionNav(page) {
+  const config = SECTION_NAVIGATION[page];
+  const nav = document.getElementById(config.nav);
+  const present = config.items.filter(([, id, isAvailable]) => {
+    const target = document.getElementById(id);
+    return target && !target.hidden && (!isAvailable || isAvailable());
+  });
+  nav.hidden = present.length < 2;
+  nav.innerHTML = present
+    .map(
+      ([label, id]) =>
+        `<button type="button" class="nav-chip" data-target="${id}">${escapeHtml(label)}</button>`
+    )
+    .join('');
+  publishStickyHeights();
+  scheduleSectionSpy();
+}
+
+/** Scroll a section to the top of the page, opening it first if it is a disclosure. */
+function goToSection(id) {
+  const target = document.getElementById(id);
+  if (!target) return;
+  if (target.tagName === 'DETAILS') target.open = true;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  target.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+}
+
+let sectionSpyScheduled = false;
+
+/** Ask for the section marker to be refreshed once, on the next frame. */
+function scheduleSectionSpy() {
+  if (sectionSpyScheduled) return;
+  sectionSpyScheduled = true;
+  window.requestAnimationFrame(updateSectionSpy);
+}
+
+/**
+ * Mark the chip of the section being read: the last one whose top has reached the
+ * bottom edge of the sticky navigator (plus a little slack). At the very end of the
+ * page the last section never reaches the top, so it is marked outright.
+ */
+function updateSectionSpy() {
+  sectionSpyScheduled = false;
+  const nav = Array.from(document.querySelectorAll('.section-nav')).find(
+    (candidate) => candidate.offsetParent !== null
+  );
+  if (!nav) return;
+  const chips = Array.from(nav.querySelectorAll('.nav-chip'));
+  const stickyBottom = nav.getBoundingClientRect().bottom;
+  let current = null;
+  chips.forEach((chip) => {
+    const target = document.getElementById(chip.dataset.target);
+    if (target && target.getBoundingClientRect().top <= stickyBottom + 16) current = chip;
+  });
+  const atEnd =
+    window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+  if (atEnd && chips.length) current = chips[chips.length - 1];
+  chips.forEach((chip) => {
+    if (chip === current) chip.setAttribute('aria-current', 'location');
+    else chip.removeAttribute('aria-current');
+  });
+  // Keep the marked chip on screen when the row scrolls sideways. Only the row is
+  // scrolled: `scrollIntoView` would move the page as well.
+  if (current && nav.scrollWidth > nav.clientWidth) {
+    const centred = current.offsetLeft - (nav.clientWidth - current.offsetWidth) / 2;
+    nav.scrollTo({ left: Math.max(0, centred), behavior: 'auto' });
+  }
+}
+
+//: The width below which the run list is a drawer; the same breakpoint as the
+//: stylesheet's narrow-window rules, so the two cannot disagree about when it exists.
+const NARROW_WINDOW = window.matchMedia('(max-width: 1099px)');
+
+/** Open or close the run-list drawer; only a narrow window has one. */
+function setSidebarOpen(open) {
+  elements.layout.classList.toggle('is-sidebar-open', open);
+  elements.sidebarToggle.setAttribute('aria-expanded', String(open));
+}
+
+/** Shut the drawer after a choice, so the result is what is on screen. */
+function closeSidebarDrawer() {
+  if (NARROW_WINDOW.matches) setSidebarOpen(false);
+}
+
+/** Find a catalogued run by its path, or null. */
+function findRun(path) {
+  if (!state.catalogue) return null;
+  for (const experiment of state.catalogue.experiments) {
+    const run = experiment.runs.find((entry) => entry.path === path);
+    if (run) return run;
+  }
+  return null;
+}
+
+/** Name what is open on the drawer's button, so the choice stays visible while it is shut. */
+function updateSidebarToggleLabel() {
+  let open = null;
+  if (state.mode === 'cohort' && state.cohortPaths.length) {
+    open = `${state.cohortPaths.length} compared`;
+  } else if (state.mode === 'calibration' && state.selectedStudy) {
+    const study = state.studies.find((entry) => entry.path === state.selectedStudy);
+    open = study ? study.name : null;
+  } else if (state.selectedPath) {
+    const run = findRun(state.selectedPath);
+    open = run ? runTitleText(run) : null;
+  }
+  elements.sidebarToggle.textContent = open ? `Runs · ${open}` : 'Runs';
+}
+
+/* ------------------------------------------------- tile grids and wide tables
+ *
+ * Two layout problems that a stylesheet cannot settle alone, because each depends
+ * on how much content there is as well as on how much room: a grid of metric tiles
+ * should not strand one tile on a row of its own, and a table wider than its panel
+ * should keep its row labels in view and say that there is more to scroll to. */
+
+/**
+ * Lay a grid of tiles out in balanced rows.
+ *
+ * The stylesheet fits as many minimum-width tiles on a row as the width allows,
+ * which leaves a single tile alone on the last row whenever the count is one more
+ * than a multiple of that capacity (seven tiles in six columns). Here the rows are
+ * made equal instead, so seven tiles that need two rows become four and three, and a
+ * tile that would still be alone on its row spans it, so no gap is left beside it.
+ * A grid that fits on one row is left to the stylesheet.
+ */
+function balanceTileGrid(grid) {
+  const tiles = Array.from(grid.children);
+  const width = grid.clientWidth;
+  let columns = null;
+  let spanLast = false;
+  if (tiles.length > 1 && width > 0) {
+    const style = getComputedStyle(grid);
+    const gap = parseFloat(style.columnGap) || 0;
+    const minimum = parseFloat(style.getPropertyValue('--tile-minimum-width'));
+    const capacity = Math.max(1, Math.floor((width + gap) / (minimum + gap)));
+    if (capacity < tiles.length) {
+      const rows = Math.ceil(tiles.length / capacity);
+      columns = Math.ceil(tiles.length / rows);
+      spanLast = columns > 1 && tiles.length % columns === 1;
+    }
+  }
+  grid.style.gridTemplateColumns = columns === null ? '' : `repeat(${columns}, minmax(0, 1fr))`;
+  tiles.forEach((tile, index) => {
+    tile.style.gridColumn = spanLast && index === tiles.length - 1 ? '1 / -1' : '';
+  });
+}
+
+/**
+ * Record, on a table that scrolls sideways, which of its edges still has more beyond.
+ *
+ * The stylesheet reads these flags: it keeps the first column in place, fades the
+ * edge with more to come and shadows the first column once the table has moved.
+ * Nothing is drawn for a table that fits.
+ */
+function updateScrollCue(scroller) {
+  const overflow = scroller.scrollWidth - scroller.clientWidth;
+  const scrollable = overflow > 1;
+  scroller.dataset.scrollable = String(scrollable);
+  scroller.dataset.scrollStart = String(!scrollable || scroller.scrollLeft <= 1);
+  scroller.dataset.scrollEnd = String(!scrollable || scroller.scrollLeft >= overflow - 1);
+  // A region that scrolls has to be reachable from the keyboard.
+  if (scrollable) scroller.tabIndex = 0;
+  else scroller.removeAttribute('tabindex');
+}
+
+function refreshScrollCues() {
+  document.querySelectorAll('.table-scroll').forEach(updateScrollCue);
+}
+
+/** Re-measure everything that depends on how much content there is and how wide the page is. */
+function refreshLayoutCues() {
+  document.querySelectorAll('.metric-grid').forEach((grid) => balanceTileGrid(grid));
+  refreshScrollCues();
+}
+
+/** Keep the tile grids balanced and every table's scroll cue true as the page changes. */
+function trackContentLayout() {
+  const content = document.getElementById('content');
+  // Tiles and tables are written in a dozen places, so one observer on the page
+  // notices any of them. It runs once the render that wrote them has finished, when
+  // the view is on screen to be measured. A chart redraws thousands of nodes and the
+  // readout rewrites itself on every hover; neither can change a tile or a table, so
+  // neither is allowed to cost anything.
+  new MutationObserver((records) => {
+    if (records.some((record) => !record.target.closest('.chart, .stack-readout'))) {
+      refreshLayoutCues();
+    }
+  }).observe(content, { childList: true, subtree: true });
+  // A narrower or wider page moves both. The rows a grid settles on change the page's
+  // height, which a resize observer would report again in the same frame, so the work
+  // waits a frame, and a change of height alone is ignored.
+  let width = content.clientWidth;
+  new ResizeObserver(() => {
+    if (content.clientWidth === width) return;
+    width = content.clientWidth;
+    window.requestAnimationFrame(refreshLayoutCues);
+  }).observe(content);
+  // `scroll` does not bubble, but it can be caught on the way down.
+  document.addEventListener(
+    'scroll',
+    (event) => {
+      if (event.target instanceof Element && event.target.matches('.table-scroll')) {
+        updateScrollCue(event.target);
+      }
+    },
+    { capture: true, passive: true }
+  );
 }
 
 /* -------------------------------------------------------------- catalogue */
@@ -527,8 +853,28 @@ function showView(name) {
 const MAXIMUM_COHORT_RUNS = 64;
 
 
-/** Build the sidebar label summarising a run's headline settings. */
-function runSummaryText(run) {
+/* ----------------------------------------------------------------- run labels
+ *
+ * A run's folder name holds its timestamp, switches, agent mix, length and seed in a
+ * form that is exact and unreadable, and the sidebar used to cut it off before the
+ * agent mix. The catalogue already sends those fields decoded, so the sidebar names
+ * a run by when it was made and spells its settings out beneath. The raw id stays one
+ * hover away and, for the open run, sits beside a copy button in its heading. The
+ * run-id schema is frozen: it is only ever read here. */
+
+/** Format a local ISO timestamp as `2026-10-06 09:20`, or return null when there is none. */
+function formatRunTime(createdAt) {
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(String(createdAt || ''));
+  return match ? `${match[1]} ${match[2]}` : null;
+}
+
+/** The line that names a run in the sidebar: when it was made, else its raw id. */
+function runTitleText(run) {
+  return formatRunTime(run.created_at) || run.run_id;
+}
+
+/** Length and seed of a run: `1,000 steps · seed 1232`. */
+function runDetailText(run) {
   const parts = [];
   if (run.time_steps !== null && run.time_steps !== undefined) {
     parts.push(`${Number(run.time_steps).toLocaleString('en-GB')} steps`);
@@ -536,17 +882,93 @@ function runSummaryText(run) {
   if (run.seed !== null && run.seed !== undefined) {
     parts.push(`seed ${run.seed}`);
   }
-  const switches = [];
-  if (run.prospect_theory_enabled) switches.push('CPT');
-  if (run.social_enabled) switches.push('social');
-  if (run.short_selling_enabled) switches.push('shorts');
-  if (switches.length) parts.push(switches.join(' · '));
-  return parts.join('  ·  ');
+  return parts.join(' · ');
 }
 
+/**
+ * The agent mix and behavioural switches: `1,000 F · 1,000 C · 1,000 N · CPT · social`.
+ *
+ * F, C and N are the fundamentalists, chartists and noise traders of the
+ * heterogeneous-agent literature (Hommes, 2006); buy-and-hold agents (BH) are listed
+ * only when the run has any. The tooltip on the run spells the letters out.
+ */
+function runSettingsText(run) {
+  const mix = run.population || {};
+  const parts = [];
+  [
+    ['fundamentalists', 'F'],
+    ['chartists', 'C'],
+    ['noise_traders', 'N'],
+    ['buy_and_hold', 'BH'],
+  ].forEach(([key, letter]) => {
+    const count = mix[key];
+    if (count === null || count === undefined) return;
+    if (letter === 'BH' && !count) return;
+    parts.push(`${Number(count).toLocaleString('en-GB')} ${letter}`);
+  });
+  if (run.prospect_theory_enabled) parts.push('CPT');
+  if (run.social_enabled) parts.push('social');
+  if (run.short_selling_enabled) parts.push('shorts');
+  return parts.join(' · ');
+}
+
+/** The tooltip on a sidebar run: its raw id, and what the letters in its mix stand for. */
+function runTooltip(run) {
+  return (
+    `${run.run_id}\n` +
+    'F fundamentalists · C chartists · N noise traders · BH buy-and-hold agents'
+  );
+}
+
+/** Milliseconds since the epoch for a run's creation time, or NaN when it has none. */
+function runTime(run) {
+  return run.created_at ? Date.parse(run.created_at) : NaN;
+}
+
+/** Order runs newest first; a run with no timestamp follows those that have one. */
+function compareNewestFirst(first, second) {
+  const firstTime = runTime(first);
+  const secondTime = runTime(second);
+  const firstKnown = Number.isFinite(firstTime);
+  const secondKnown = Number.isFinite(secondTime);
+  if (firstKnown && secondKnown && firstTime !== secondTime) return secondTime - firstTime;
+  if (firstKnown !== secondKnown) return firstKnown ? -1 : 1;
+  if (first.run_id === second.run_id) return 0;
+  return first.run_id < second.run_id ? 1 : -1;
+}
+
+/**
+ * The catalogue's groups with the group holding the newest run first and each
+ * group's runs newest first. The server lists groups by name and runs by id, which is
+ * the order of an archive on disk, not the order a researcher reopens them in.
+ */
+function experimentsNewestFirst(catalogue) {
+  return catalogue.experiments
+    .map((experiment) => ({
+      ...experiment,
+      runs: [...experiment.runs].sort(compareNewestFirst),
+    }))
+    .sort((first, second) => compareNewestFirst(first.runs[0], second.runs[0]));
+}
+
+/** The most recently made run in the archive, or null for an empty archive. */
+function newestRun(catalogue) {
+  const groups = experimentsNewestFirst(catalogue);
+  return groups.length ? groups[0].runs[0] : null;
+}
+
+/** Whether a run passes the sidebar filter: it matches the id or anything the label says. */
 function matchesFilter(experiment, run) {
   if (!state.filterText) return true;
-  const haystack = `${experiment.name} ${run.run_id}`.toLowerCase();
+  const haystack = [
+    experiment.name,
+    run.run_id,
+    runTitleText(run),
+    runDetailText(run),
+    runSettingsText(run),
+  ]
+    .join(' ')
+    .toLowerCase();
   return haystack.includes(state.filterText);
 }
 
@@ -560,7 +982,7 @@ function renderCatalogue() {
   }
 
   let visibleRuns = 0;
-  catalogue.experiments.forEach((experiment) => {
+  experimentsNewestFirst(catalogue).forEach((experiment) => {
     const runs = experiment.runs.filter((run) => matchesFilter(experiment, run));
     if (!runs.length) return;
     visibleRuns += runs.length;
@@ -602,7 +1024,10 @@ function renderCatalogue() {
       tick.type = 'checkbox';
       tick.className = 'run-checkbox';
       tick.checked = state.selectedPaths.has(run.path);
-      tick.setAttribute('aria-label', `Select ${run.run_id} for comparison`);
+      tick.setAttribute(
+        'aria-label',
+        `Select the run made ${runTitleText(run)} (${run.run_id}) for comparison`
+      );
       // Ticking updates the selection in place rather than re-rendering the
       // list. Rebuilding it would destroy the checkbox mid-click and take the
       // keyboard focus with it, which makes ticking several runs in a row
@@ -620,9 +1045,14 @@ function renderCatalogue() {
       button.className = 'run-button';
       button.dataset.path = run.path;
       button.classList.toggle('is-selected', run.path === state.selectedPath);
+      button.title = runTooltip(run);
+      const titleClass = formatRunTime(run.created_at) ? 'run-button-title' : 'run-button-id';
+      const meta = [runDetailText(run), runSettingsText(run)]
+        .filter(Boolean)
+        .map((line) => `<span class="run-button-meta">${escapeHtml(line)}</span>`)
+        .join('');
       button.innerHTML =
-        `<span class="run-button-id">${escapeHtml(run.run_id)}</span>` +
-        `<span class="run-button-meta">${escapeHtml(runSummaryText(run))}</span>`;
+        `<span class="${titleClass}">${escapeHtml(runTitleText(run))}</span>` + meta;
       button.addEventListener('click', () => selectRun(run.path));
 
       row.appendChild(tick);
@@ -638,6 +1068,7 @@ function renderCatalogue() {
     ? `${visibleRuns} of ${total} runs`
     : `${total} runs in ${catalogue.experiment_count} groups`;
   renderCohortBar();
+  updateSidebarToggleLabel();
 }
 
 /** Show how many runs are ticked, and whether they can be compared yet. */
@@ -654,18 +1085,37 @@ function renderCohortBar() {
 
 /* -------------------------------------------------------------- rendering */
 
+//: Shown beside a commit hash whose working tree was dirty. A run made from
+//: uncommitted code cannot be rebuilt from the hash alone, which matters the moment
+//: its numbers are quoted.
+const DIRTY_COMMIT_CHIP =
+  '<span class="status-chip is-warning" title="The working tree had uncommitted ' +
+  'changes when this run was made, so the commit hash alone cannot reproduce it">' +
+  'uncommitted changes</span>';
+
+/** The heading of an open run: its experiment and when it was made, else its id. */
+function runHeadingText(view) {
+  const identity = view.identity;
+  const when = formatRunTime(identity.created_at);
+  if (identity.experiment_name && when) return `${identity.experiment_name} · ${when}`;
+  return identity.experiment_name || when || view.run_id;
+}
+
 function renderProvenance(identity, view) {
+  // The label is shown only when it says something the experiment name does not;
+  // most runs carry the experiment name as their label.
+  const labelAddsInformation =
+    identity.run_label && identity.run_label !== identity.experiment_name;
   const entries = [
     ['Experiment', identity.experiment_name],
-    ['Label', identity.run_label],
+    ['Label', labelAddsInformation ? identity.run_label : null],
     ['Created', identity.created_at],
     ['Status', identity.status],
     ['Model', identity.model_version],
     [
       'Commit',
-      identity.git_commit
-        ? `${identity.git_commit.slice(0, 10)}${identity.git_dirty ? ' (dirty)' : ''}`
-        : null,
+      identity.git_commit ? identity.git_commit.slice(0, 10) : null,
+      identity.git_dirty ? DIRTY_COMMIT_CHIP : '',
     ],
     ['Config hash', identity.config_hash],
     ['Phase', view.phase],
@@ -674,8 +1124,64 @@ function renderProvenance(identity, view) {
   ].filter(([, value]) => value !== null && value !== undefined && value !== '');
 
   elements.runProvenance.innerHTML = entries
-    .map(([label, value]) => `<span>${escapeHtml(label)} <strong>${escapeHtml(value)}</strong></span>`)
+    .map(
+      ([label, value, flag]) =>
+        `<span>${escapeHtml(label)} <strong>${escapeHtml(value)}</strong>${flag || ''}</span>`
+    )
     .join('');
+}
+
+/** Copy text through a throwaway field and `execCommand`, for when the clipboard API is refused. */
+function copyThroughField(text) {
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.setAttribute('readonly', '');
+  field.style.position = 'fixed';
+  field.style.opacity = '0';
+  document.body.appendChild(field);
+  field.select();
+  let copied = false;
+  try {
+    copied = document.execCommand('copy');
+  } catch (error) {
+    copied = false;
+  }
+  field.remove();
+  return copied;
+}
+
+/**
+ * Copy text to the clipboard and say so on the button for a moment.
+ *
+ * The clipboard API needs a secure context, which `localhost` is, and a focused
+ * page. If it is refused the older `execCommand` route is tried; if that fails too,
+ * the text of `fallbackElement` is selected so the reader can copy it with the
+ * keyboard, and the button says what to do (`failureLabel`).
+ */
+async function copyText(text, button, fallbackElement, failureLabel = 'Select and copy') {
+  const original = button.textContent;
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    copied = true;
+  } catch (error) {
+    copied = copyThroughField(text);
+  }
+  if (copied) {
+    button.textContent = 'Copied';
+  } else {
+    if (fallbackElement) {
+      const range = document.createRange();
+      range.selectNodeContents(fallbackElement);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    button.textContent = failureLabel;
+  }
+  window.setTimeout(() => {
+    button.textContent = original;
+  }, 1500);
 }
 
 function renderParameters(parameters) {
@@ -820,10 +1326,22 @@ function renderTiles(container, metrics) {
     .join('');
 }
 
+/** The values a panel was configured with, as chips: they are not results, so not tiles. */
+function renderSettingChips(container, settings) {
+  container.innerHTML = (settings || [])
+    .map(
+      (setting) =>
+        `<span class="parameter-chip">${escapeHtml(setting.label)} ` +
+        `<b>${escapeHtml(formatValue(setting.value, setting.format))}</b></span>`
+    )
+    .join('');
+}
+
 function renderCrossAsset(crossAsset) {
   elements.crossAssetPanel.hidden = !crossAsset.available;
   if (!crossAsset.available) return;
   renderTiles(elements.crossAssetMetrics, crossAsset.metrics);
+  renderSettingChips(elements.crossAssetSettings, crossAsset.settings);
   drawCrossAssetCharts(crossAsset);
 }
 
@@ -833,21 +1351,51 @@ function renderAgents(agents, protagonist) {
   elements.agentMessage.textContent = agents.message || '';
 
   if (!agents.available || !agents.rows.length) {
-    elements.agentTable.innerHTML = '';
+    renderAgentTable(null);
     Plotly.purge('chart-agent-wealth');
     document.getElementById('chart-agent-wealth').innerHTML = '';
     renderSocialMap(null, null);
     return;
   }
 
-  // The table lists each recorded rule; the colour dot beside it is the family's,
-  // so a row reads against the same key as every chart.
+  renderAgentTable(agents);
+  drawAgentWealthChart(agents, protagonist);
+  renderSocialMap(agents.social_map, protagonist);
+}
+
+/**
+ * Draw the per-strategy table, grouped the way the Strategies switch says.
+ *
+ * Families pool the agents of every recorded rule behind them (the statistics are
+ * recomputed over those agents on the server, not averaged here), and Variants keep
+ * each recorded rule apart, so the table agrees with every chart beside it about
+ * what a "strategy" is. The caption says which grouping is on screen, because the
+ * row labels alone cannot tell a family from a rule that shares its name.
+ * `agents` is null when the run has no agent snapshot.
+ */
+function renderAgentTable(agents) {
+  if (!agents || !agents.rows.length) {
+    elements.agentTable.innerHTML = '';
+    elements.agentTableCaption.hidden = true;
+    return;
+  }
+
+  // A payload without family rows would show the rules, not an empty table.
+  const pooled =
+    state.strategyGrouping === 'family' &&
+    Array.isArray(agents.family_rows) &&
+    agents.family_rows.length > 0;
+  const tableRows = pooled ? agents.family_rows : agents.rows;
+  renderAgentTableCaption(agents, pooled);
+
+  // The colour dot beside a row is its family's, so a row reads against the same key
+  // as every chart. A pooled row is named for its family already.
   const familyByLabel = {};
   ((agents.wealth_distribution || {}).strategies || []).forEach((entry) => {
     familyByLabel[entry.strategy] = entry.family;
   });
   const dot = (label) => {
-    const token = STRATEGY_COLOUR_TOKENS[familyByLabel[label]];
+    const token = STRATEGY_COLOUR_TOKENS[familyByLabel[label] || label];
     return token
       ? `<span class="strategy-swatch" style="background:${cssValue(token)}"></span>`
       : '';
@@ -856,7 +1404,7 @@ function renderAgents(agents, protagonist) {
   const headers = agents.columns
     .map((column) => `<th>${escapeHtml(column.label)}</th>`)
     .join('');
-  const rows = agents.rows
+  const rows = tableRows
     .map((row) => {
       const cells = agents.columns
         .map((column) => {
@@ -868,15 +1416,59 @@ function renderAgents(agents, protagonist) {
           );
         })
         .join('');
-      return `<tr><td>${dot(row.strategy)}${escapeHtml(row.strategy)}</td>${cells}</tr>`;
+      return `<tr><td>${strategyLabelHtml(dot(row.strategy), row.strategy)}</td>${cells}</tr>`;
     })
     .join('');
 
+  // With no strategy recorded the one row is everyone, which is neither.
+  const heading = !agents.strategy_column ? 'Strategy' : pooled ? 'Family' : 'Recorded rule';
   elements.agentTable.innerHTML =
-    `<table class="agent-table"><thead><tr><th>Strategy</th>${headers}</tr></thead>` +
-    `<tbody>${rows}</tbody></table>`;
-  drawAgentWealthChart(agents, protagonist);
-  renderSocialMap(agents.social_map, protagonist);
+    `<table class="agent-table"><thead><tr><th>${heading}</th>` +
+    `${headers}</tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+/**
+ * Set a strategy's name beside its colour dot, offering to break the name after each
+ * underscore. The dot is kept with the first part of the name so a narrow column never
+ * leaves it alone on a line.
+ */
+function strategyLabelHtml(dotHtml, label) {
+  const parts = String(label)
+    .split('_')
+    .map((part, index, all) => escapeHtml(part) + (index < all.length - 1 ? '_' : ''));
+  const [first, ...rest] = parts;
+  return (
+    `<span class="label-start">${dotHtml}${first}</span>` +
+    rest.map((part) => `<wbr>${part}`).join('')
+  );
+}
+
+/** Say what the agent table's rows are and how to change that. */
+function renderAgentTableCaption(agents, pooled) {
+  const caption = elements.agentTableCaption;
+  const ruleCount = agents.rows.length;
+  const familyCount = (agents.family_rows || []).length;
+  const count = (number, one, many) => `${number} ${number === 1 ? one : many}`;
+
+  // A snapshot that records no strategy has a single row for everyone, and a
+  // population in which every rule is its own family has nothing to switch between.
+  if (!agents.strategy_column || !familyCount) {
+    caption.hidden = true;
+    return;
+  }
+  if (familyCount === ruleCount) {
+    caption.textContent = `${count(ruleCount, 'recorded rule', 'recorded rules')}, one per strategy family.`;
+  } else if (pooled) {
+    caption.textContent =
+      `${count(familyCount, 'strategy family', 'strategy families')}, pooled from ` +
+      `${count(ruleCount, 'recorded rule', 'recorded rules')}. ` +
+      'Choose Variants under Strategies to see each rule.';
+  } else {
+    caption.textContent =
+      `${count(ruleCount, 'recorded rule', 'recorded rules')}, each coloured by its family. ` +
+      'Choose Families under Strategies to pool them.';
+  }
+  caption.hidden = false;
 }
 
 function renderProtagonist(protagonist) {
@@ -915,6 +1507,40 @@ function protagonistChips(identity) {
     .join('');
 }
 
+/** Escape a message, setting any text between backticks in a code face. */
+function withInlineCode(message) {
+  return message
+    .split('`')
+    .map((part, index) => (index % 2 ? `<code>${escapeHtml(part)}</code>` : escapeHtml(part)))
+    .join('');
+}
+
+/**
+ * Fill a callout with one paragraph per message, or hide it when there are none.
+ *
+ * A callout holds the statements that change how the numbers beside it are read,
+ * so it sits next to them rather than closing the page in a footer. Text between
+ * backticks is shown as code, for the command that would fix the shortfall.
+ */
+function renderCallout(container, messages) {
+  container.hidden = messages.length === 0;
+  container.innerHTML = messages.map((message) => `<p>${withInlineCode(message)}</p>`).join('');
+}
+
+/**
+ * Qualify the verdict cards where they are read.
+ *
+ * Two things belong beside them rather than in the footer: why a verdict could not
+ * be computed, when one could not, and what kind of statement a verdict is.
+ */
+function renderFactNotes(view) {
+  renderCallout(elements.factCautions, view.diagnostic_message ? [view.diagnostic_message] : []);
+  const percent = Math.round(view.significance_level * 100);
+  elements.factNote.textContent =
+    `Verdicts are screening diagnostics at the ${percent}% significance level, ` +
+    'not causal claims.';
+}
+
 function renderFooter(view) {
   const notes = [];
   const source =
@@ -933,9 +1559,6 @@ function renderFooter(view) {
         `all statistics use the complete series.`
     );
   }
-  if (view.diagnostic_message) {
-    notes.push(escapeHtml(view.diagnostic_message));
-  }
   if (view.agents.message) {
     notes.push(escapeHtml(view.agents.message));
   }
@@ -945,7 +1568,6 @@ function renderFooter(view) {
         `step for rendering; his reported rank uses the full agent snapshot.`
     );
   }
-  notes.push('Verdicts are screening diagnostics, not causal claims.');
   elements.runFooter.innerHTML = notes.join('<br>');
 }
 
@@ -1014,6 +1636,11 @@ function chartLayout(xTitle, yTitle, overrides) {
   });
   return layout;
 }
+
+//: A legend set just above the plot and anchored at its bottom edge, so that when its
+//: entries wrap onto a second row the row grows upward, clear of the data, instead of
+//: down into it.
+const LEGEND_ABOVE_PLOT = { orientation: 'h', x: 0, y: 1.02, yanchor: 'bottom', font: { size: 11 } };
 
 /** Scale a track by its own base price so markets at different levels compare. */
 function indexTrack(values, basePrice) {
@@ -1187,6 +1814,7 @@ function priceRow(view, ctx) {
         y: price,
         name: priceLabel,
         legendgroup: name,
+        meta: { asset: name, series: 'Price' },
         type: 'scatter',
         mode: 'lines',
         line: average
@@ -1204,6 +1832,7 @@ function priceRow(view, ctx) {
         y: smoothed,
         name: averageLabel,
         legendgroup: name,
+        meta: { asset: name, series: smoothingText(ctx.smoothingMethod).series(ctx.smoothing) },
         type: 'scatter',
         mode: 'lines',
         // Same colour as the market's price, so colour still says which market;
@@ -1221,6 +1850,7 @@ function priceRow(view, ctx) {
         y: fundamental,
         name: fundamentalLabel,
         legendgroup: name,
+        meta: { asset: name, series: 'Fundamental' },
         type: 'scatter',
         mode: 'lines',
         line: {
@@ -1256,6 +1886,7 @@ function perAssetLines(view, ctx, valuesOf, options) {
       y: plotted,
       name: label,
       legendgroup: name,
+      meta: { asset: name, series: options.label },
       showlegend: false,
       type: 'scatter',
       mode: 'lines',
@@ -1314,10 +1945,93 @@ function drawdownShapes(view, ctx) {
   return [thresholdLine(ctx, -view.crisis.rule.drawdown_threshold, cssValue('--text-faint'))];
 }
 
-/** Net order flow by strategy, signed and stacked, for the market in focus. */
+//: A page-coloured outline round each stacked flow bar is how neighbouring
+//: segments are told apart without drawing borders. The outline sits on the bar's
+//: own footprint, so a bar narrower than the outline is painted over by it: the
+//: fill disappears, and so does the stress shading behind the bar, and the row
+//: looks empty. At 1,000 steps one bar is under a pixel wide, so the outline is
+//: only drawn when the bar can carry it.
+const FLOW_BAR_OUTLINE_MINIMUM_PIXELS = 4;
+const FLOW_BAR_FULL_OUTLINE_PIXELS = 8;
+
+//: The plot width, in pixels, from which the flow row's strategy key is written into
+//: its caption. The caption ("Net order flow by strategy · summed per 10 steps ·
+//: alpha") runs to about 360 px and the key to about 270 px; narrower than this the
+//: line would run off the plot, so the key stays in the top legend. (A second Plotly
+//: legend was tried first: it laid the three entries out as a column, not a line.)
+const FLOW_KEY_MINIMUM_WIDTH = 680;
+
+/** The flow row's strategy key as caption text: a square in each strategy's colour, then its name. */
+function flowKeyText(traces) {
+  return traces
+    .map((trace) => `<span style="color:${trace.meta.colour}">■</span> ${trace.name}`)
+    .join('   ');
+}
+
+/** Return the outline width, in pixels, that a flow bar of this width can afford. */
+function flowBarOutlineWidth(barPixels) {
+  if (barPixels >= FLOW_BAR_FULL_OUTLINE_PIXELS) return 2;
+  if (barPixels >= FLOW_BAR_OUTLINE_MINIMUM_PIXELS) return 1;
+  return 0;
+}
+
+/** Return the flow windows this run offers, finest first, as the payload lists them. */
+function offeredFlowWindows(view) {
+  const flow = view.order_flow;
+  return flow && flow.available && flow.windows && Array.isArray(flow.windows.options)
+    ? flow.windows.options
+    : [];
+}
+
+/**
+ * Return the flow window in use: the reader's choice if this run offers it, else
+ * the one the server recommends. Null when the run has no order flow to window.
+ */
+function selectedFlowWindow(view) {
+  const offered = offeredFlowWindows(view);
+  if (!offered.length) return null;
+  return (
+    offered.find((option) => option.bars === state.flowWindowBars) ||
+    offered.find((option) => option.bars === view.order_flow.windows.default_bars) ||
+    offered[0]
+  );
+}
+
+/** Name a flow window in the run's own unit, for the switch and the captions. */
+function flowWindowLabel(view, option) {
+  const unit = observationUnit(view);
+  return `${option.steps} ${option.steps === 1 ? unit.slice(0, -1) : unit}`;
+}
+
+/** Caption the flow row, saying what each bar sums whenever it is more than one step. */
+function flowCaption(view, label, focus) {
+  const option = selectedFlowWindow(view);
+  const parts = [label];
+  if (option && option.steps > 1) parts.push(`summed per ${flowWindowLabel(view, option)}`);
+  if (view.assets.count > 1) parts.push(focus);
+  return parts.join(' · ');
+}
+
+/**
+ * Net order flow by strategy, signed and stacked, for the market in focus.
+ *
+ * The finest window is the arrays every payload carries; a wider one is the same
+ * flow already summed on the server (`statistics.order_flow`), so nothing here
+ * adds anything up. A window's bar is drawn across the steps it sums, starting
+ * half a step before the first of them, as a one-step bar is centred on its step.
+ */
 function flowRow(view, ctx) {
   const grouping = view.order_flow.groupings[state.strategyGrouping];
-  const block = grouping.assets[ctx.focus];
+  const asset = grouping.assets[ctx.focus];
+  const option = selectedFlowWindow(view);
+  const windowed = option.bars > 1 && asset.windowed ? asset.windowed[String(option.bars)] : null;
+  const block = windowed || asset;
+
+  const steps = view.series.step;
+  const barSlots = Math.max(1, (steps[steps.length - 1] - steps[0]) / option.steps + 1);
+  const outlineWidth = flowBarOutlineWidth(ctx.plotWidth / barSlots);
+  const windowNote = option.steps > 1 ? ` (summed per ${flowWindowLabel(view, option)})` : '';
+
   const styles = strategyStyles(grouping.groups, (group) => grouping.family_of_group[group]);
   const traces = [];
   const table = [];
@@ -1325,21 +2039,34 @@ function flowRow(view, ctx) {
     const values = block.net[group];
     if (!values) return;
     const style = styles[group];
-    traces.push({
+    const trace = {
       x: block.x,
       y: values,
       name: prettyStrategy(group),
       legendgroup: 'flow',
+      // What the hover readout needs: the strategy, its colour and how many steps a
+      // bar sums, so a window can be named by the steps it covers.
+      meta: { series: prettyStrategy(group), colour: style.colour, span: option.steps },
       type: 'bar',
-      // The surface-coloured outline is the gap between stacked segments; it
-      // separates fills without drawing a border around them.
       marker: {
         color: withAlpha(style.colour, style.opacity),
-        line: { color: cssValue('--surface'), width: 2 },
+        line: { color: cssValue('--surface'), width: outlineWidth },
       },
       yaxis: ctx.yaxis,
+    };
+    // With room, the strategy key is written into the row's own caption (see
+    // `flowKeyText`), so the top legend, a screen above the row, leaves it out.
+    if (ctx.flowKeyInCaption) trace.showlegend = false;
+    if (windowed) {
+      trace.width = option.steps * 0.9;
+      trace.offset = -0.5;
+    }
+    traces.push(trace);
+    table.push({
+      name: `net flow · ${prettyStrategy(group)}${windowNote}`,
+      x: block.x,
+      y: values,
     });
-    table.push({ name: `net flow · ${prettyStrategy(group)}`, x: block.x, y: values });
   });
   return { traces, table, shapes: [] };
 }
@@ -1354,6 +2081,7 @@ function protagonistRow(view, ctx, key, label, colour, width) {
         x: trajectory.step,
         y: values,
         name: label,
+        meta: { series: label },
         showlegend: false,
         type: 'scatter',
         mode: 'lines',
@@ -1491,15 +2219,246 @@ function stressShapes(view) {
   return shapes;
 }
 
+/* ------------------------------------------------------------ hover readout
+ *
+ * Plotly's own tooltip for this figure was one 22-line box that covered about three
+ * rows and printed raw numbers (-0.09188046, 10.27265k). The figure now draws none.
+ * Each `plotly_hover` event carries every curve at the hovered step, and this
+ * section writes those values — formatted per row, grouped by market — into a column
+ * beside the chart that stays in view whichever row is being read. The values are the
+ * plotted points themselves, so the readout cannot disagree with the chart. */
+
+function signedInteger(value) {
+  const rounded = Math.round(value);
+  if (rounded === 0) return '0';
+  return `${rounded > 0 ? '+' : '−'}${Math.abs(rounded).toLocaleString('en-GB')}`;
+}
+
+function percentWhole(value) {
+  return `${(value * 100).toFixed(0)}%`;
+}
+
+//: How each row's number is written in the readout and what the row is called there
+//: (the rows' own captions are long). `section` heads rows that belong together.
+const READOUT_ROWS = {
+  price: { label: 'Price', format: (value) => value.toFixed(2) },
+  mispricing: { label: 'ln(P / F)', format: (value) => value.toFixed(3) },
+  returns: { label: 'Log return', format: (value) => `${(value * 100).toFixed(2)}%` },
+  volatility: { label: 'Volatility', format: (value) => value.toFixed(4) },
+  drawdown: { label: 'Drawdown', format: (value) => `${(value * 100).toFixed(1)}%` },
+  volume: { label: 'Volume', format: (value) => Math.round(value).toLocaleString('en-GB') },
+  spread: { label: 'Spread', format: (value) => value.toFixed(2) },
+  flow: { label: 'Net flow', format: signedInteger },
+  risky_weight: { label: 'Risky share', section: 'Protagonist', format: percentWhole },
+  rank: { label: 'Wealth percentile', section: 'Protagonist', format: percentWhole },
+};
+
+//: What the stress badge says about the definition in force.
+const READOUT_STRESS_NAMES = {
+  volatility: 'volatility',
+  drawdown: 'drawdown',
+  either: 'either trigger',
+};
+
+const READOUT_HINT =
+  '<p class="readout-hint">Move the pointer over the chart to read every row at one step.</p>';
+
+/** Write one plotted number for a row, with a true minus sign, or a dash when it has none. */
+function readoutNumber(rowKey, value) {
+  if (!Number.isFinite(value)) return '—';
+  return READOUT_ROWS[rowKey].format(value).replace('-', '−');
+}
+
+/** Whether a step lies in a shaded stress window of the market in focus; null with no crisis view. */
+function stepInStress(view, step) {
+  const crisis = view.crisis;
+  if (!crisis || !crisis.available) return null;
+  const asset = crisis.assets[focusedAsset(view)];
+  if (!asset) return null;
+  return asset.definitions[state.stressDefinition].intervals.some(
+    ([first, last]) => step >= first && step <= last
+  );
+}
+
+function readoutDot(colour) {
+  return colour ? `<i class="readout-dot" style="background:${escapeHtml(colour)}"></i>` : '';
+}
+
+function readoutItem(label, values, labelColour) {
+  return (
+    `<div class="readout-item"><span class="readout-label">${readoutDot(labelColour)}` +
+    `${escapeHtml(label)}</span><span class="readout-values">${values}</span></div>`
+  );
+}
+
+function readoutValue(text, colour) {
+  return `<span class="readout-value">${readoutDot(colour)}${escapeHtml(text)}</span>`;
+}
+
+/** The readout's heading: the step under the pointer, whether it was stressed, and the price scale. */
+function readoutHead(view, step) {
+  const word = view.series.step_axis === 'row_index' ? 'Row' : 'Step';
+  let flag = '';
+  if (stepInStress(view, step)) {
+    const focus = focusedAsset(view);
+    const market = view.assets.count > 1 ? `${focus} ` : '';
+    const reason = STRESS_DEFINITION_TEXT[state.stressDefinition];
+    flag =
+      `<span class="status-chip is-warning" title="This step is inside a stress window of ` +
+      `${escapeHtml(focus)}: ${escapeHtml(reason)}">` +
+      `${escapeHtml(market)}stress · ${escapeHtml(READOUT_STRESS_NAMES[state.stressDefinition])}</span>`;
+  }
+  const note =
+    state.priceScale === 'indexed'
+      ? '<span class="readout-note">prices indexed to 100</span>'
+      : '';
+  return (
+    `<div class="readout-head"><span class="readout-step">${word} ` +
+    `${step.toLocaleString('en-GB')}</span>${flag}${note}</div>`
+  );
+}
+
+/**
+ * The net flow of the bar of a flow trace that covers a step.
+ *
+ * Plotly's hover returns the bar whose position is nearest the pointer, which can be
+ * a neighbouring window, or a distant one when the step had no trades and so has no
+ * bar at all. The readout wants the window the step falls in, and a window with no
+ * bar is a window with no net flow.
+ */
+function flowCovering(data, step) {
+  const span = (data.meta && data.meta.span) || 1;
+  for (let index = data.x.length - 1; index >= 0; index -= 1) {
+    if (data.x[index] <= step) return step < data.x[index] + span ? data.y[index] : 0;
+  }
+  return 0;
+}
+
+/**
+ * The heading above a group of rows, with an optional note under it, or null for a
+ * row that stands alone. Net flow is headed by the market it is for and notes the
+ * steps its bars sum, because a bar covers a window, not the single step in the
+ * readout's own heading. Windows start where the server started them: at the first
+ * drawn step and every `span` steps on.
+ */
+function readoutSection(rowKey, spec, seriesMap, view, step) {
+  if (rowKey !== 'flow') return spec.section ? { title: spec.section, note: null } : null;
+  const span = seriesMap.values().next().value.meta.span || 1;
+  const origin = view.series.step[0];
+  const start = origin + Math.floor((step - origin) / span) * span;
+  const market = view.assets.count > 1 ? ` · ${focusedAsset(view)}` : '';
+  const note = span > 1 ? `summed over ${observationUnit(view)} ${start}–${start + span - 1}` : null;
+  return { title: `${spec.label}${market}`, note };
+}
+
+/** Build the readout's markup from the points of one `plotly_hover` event. */
+function readoutHtml(points) {
+  const view = state.view;
+  const anchor = points.find((point) => point.data.type !== 'bar') || points[0];
+  if (!view || !anchor) return READOUT_HINT;
+  const names = view.assets.names;
+  const multiple = names.length > 1;
+  const step = Math.round(anchor.x);
+
+  // Row -> series -> market -> point. Plotly lists a hover's points in its own order,
+  // so they are put back in trace order, which is stack order within a row.
+  const rows = new Map();
+  [...points].sort((first, second) => first.curveNumber - second.curveNumber).forEach((point) => {
+    const meta = point.data.meta || {};
+    if (!meta.row) return;
+    if (!rows.has(meta.row)) rows.set(meta.row, new Map());
+    const seriesMap = rows.get(meta.row);
+    const key = meta.series || meta.row;
+    if (!seriesMap.has(key)) seriesMap.set(key, { meta, markets: new Map() });
+    seriesMap.get(key).markets.set(meta.asset || '', point);
+  });
+
+  const parts = [];
+  let section = null;
+  state.stackRows.forEach((row) => {
+    const seriesMap = rows.get(row.key);
+    const spec = READOUT_ROWS[row.key];
+    if (!seriesMap || !spec) return;
+    const heading = readoutSection(row.key, spec, seriesMap, view, step);
+    const title = heading ? heading.title : null;
+    if (title && title !== section) {
+      parts.push(`<div class="readout-section">${escapeHtml(title)}</div>`);
+      if (heading.note) parts.push(`<div class="readout-section-note">${escapeHtml(heading.note)}</div>`);
+    }
+    section = title;
+
+    seriesMap.forEach((entry, key) => {
+      if (row.key === 'flow') {
+        const point = entry.markets.values().next().value;
+        const flow = flowCovering(point.data, step);
+        parts.push(readoutItem(key, readoutValue(readoutNumber('flow', flow)), entry.meta.colour));
+        return;
+      }
+      const label = seriesMap.size > 1 ? key : spec.label;
+      const values = multiple && entry.meta.asset !== undefined
+        ? names
+            .map((name, index) => {
+              const point = entry.markets.get(name);
+              return readoutValue(
+                readoutNumber(row.key, point ? point.y : NaN),
+                assetColour(index)
+              );
+            })
+            .join('')
+        : readoutValue(readoutNumber(row.key, entry.markets.values().next().value.y));
+      parts.push(readoutItem(label, values));
+    });
+  });
+
+  return readoutHead(view, step) + `<div class="readout-body">${parts.join('')}</div>`;
+}
+
+function showReadoutHint() {
+  state.readoutStep = null;
+  elements.stackReadout.innerHTML = READOUT_HINT;
+}
+
+/**
+ * Point the readout at a freshly drawn market-story chart. Plotly keeps handlers on
+ * the chart element across redraws, so the previous pair is removed first rather
+ * than letting one hover write the readout several times.
+ */
+function bindStackReadout(chart) {
+  if (chart.__readout) {
+    chart.removeListener('plotly_hover', chart.__readout.hover);
+    chart.removeListener('plotly_unhover', chart.__readout.unhover);
+  }
+  const hover = (event) => {
+    const points = event.points || [];
+    const anchor = points.find((point) => point.data.type !== 'bar') || points[0];
+    if (!anchor) return;
+    const step = Math.round(anchor.x);
+    if (step === state.readoutStep) return;
+    state.readoutStep = step;
+    elements.stackReadout.innerHTML = readoutHtml(points);
+  };
+  const unhover = () => showReadoutHint();
+  chart.on('plotly_hover', hover);
+  chart.on('plotly_unhover', unhover);
+  chart.__readout = { hover, unhover };
+}
+
 function drawMarketStack(view) {
   const indexed = state.priceScale === 'indexed';
   const focus = focusedAsset(view);
   const rows = visibleStackRows(view);
+  state.stackRows = rows.map((row) => ({ key: row.key, label: row.label }));
 
   const gridColour = cssValue('--border');
   const plotHeight =
     rows.reduce((sum, row) => sum + row.height, 0) + STACK_ROW_GAP * (rows.length - 1);
   const margin = { l: 66, r: 18, t: 62, b: 56 };
+  // The plot area's width in pixels, which a bar's own width is judged against.
+  const plotWidth = Math.max(
+    300,
+    (document.getElementById('chart-stack').clientWidth || 900) - margin.l - margin.r
+  );
+  const flowKeyInCaption = plotWidth >= FLOW_KEY_MINIMUM_WIDTH;
   let top = 0;
 
   const axisTitle =
@@ -1514,7 +2473,12 @@ function drawMarketStack(view) {
     paper_bgcolor: 'rgba(0,0,0,0)',
     plot_bgcolor: 'rgba(0,0,0,0)',
     font: { family: cssValue('--font-sans'), size: 12, color: cssValue('--text-muted') },
-    hovermode: 'x unified',
+    // No tooltip is drawn (every trace has `hoverinfo: 'none'`); the readout beside
+    // the chart reads the points of each `plotly_hover` event instead. 'x' makes
+    // the event carry every curve at the hovered step, and `hoverdistance: -1` keeps
+    // a sparse series (windowed flow bars) in it however far its nearest bar is.
+    hovermode: 'x',
+    hoverdistance: -1,
     barmode: 'relative',
     bargap: 0.1,
     // Above the first row's caption, which takes the first lines of the margin.
@@ -1534,9 +2498,17 @@ function drawMarketStack(view) {
       indexed,
       focus,
       yaxis,
+      plotWidth,
+      flowKeyInCaption,
       smoothing: state.priceSmoothing,
       smoothingMethod: state.priceSmoothingMethod,
       showRawPrice: state.showRawPrice,
+    });
+    // Say which row each trace belongs to, for the readout, and keep Plotly's own
+    // tooltip off every one of them.
+    built.traces.forEach((trace) => {
+      trace.meta = Object.assign({ row: row.key }, trace.meta);
+      trace.hoverinfo = 'none';
     });
     traces.push(...built.traces);
     shapes.push(...built.shapes);
@@ -1551,14 +2523,16 @@ function drawMarketStack(view) {
         gridcolor: gridColour,
         zerolinecolor: gridColour,
         linecolor: gridColour,
-        tickfont: { size: 10 },
+        tickfont: { size: 11 },
         nticks: row.key === 'price' ? 6 : 4,
         automargin: true,
       },
       stackAxisOptions(row.key)
     );
-    const caption =
-      row.key === 'flow' && view.assets.count > 1 ? `${row.label} · ${focus}` : row.label;
+    let caption = row.key === 'flow' ? flowCaption(view, row.label, focus) : row.label;
+    if (row.key === 'flow' && flowKeyInCaption) {
+      caption += `      ${flowKeyText(built.traces)}`;
+    }
     annotations.push({
       xref: 'paper',
       yref: 'paper',
@@ -1592,17 +2566,17 @@ function drawMarketStack(view) {
     spikecolor: cssValue('--text-faint'),
     spikedash: 'solid',
   };
-  // A unified hover label normally lists only the row under the pointer. 'axis'
-  // extends it to every row that shares this x-axis, so one label reads the whole
-  // market at that step.
+  // A hover normally covers only the row under the pointer. 'axis' extends it to
+  // every row that shares this x-axis, so one event reads the whole market at that
+  // step.
   layout.hoversubplots = 'axis';
-  // Series names are long once several markets share one label; the default cuts
-  // them at fifteen characters and leaves "alpha fundam…".
-  layout.hoverlabel = { namelength: -1 };
   layout.shapes = shapes;
   layout.annotations = annotations;
 
-  drawPlot('chart-stack', traces, layout, PLOT_CONFIG);
+  showReadoutHint();
+  drawPlot('chart-stack', traces, layout, PLOT_CONFIG).then(() => {
+    bindStackReadout(document.getElementById('chart-stack'));
+  });
   setTwin('chart-stack', `${view.run_id}_market_story`, tableFromSeries(
     view.series.step_axis === 'row_index' ? 'row_index' : 'simulation_step',
     view.series.step,
@@ -1630,6 +2604,7 @@ function renderStackControls(view) {
   );
 
   renderSmoothingControl(view);
+  renderFlowWindowControl(view);
 
   const toggles = availableStackRows(view).filter((row) => !row.locked);
   elements.rowToggles.hidden = toggles.length === 0;
@@ -1647,6 +2622,43 @@ function renderStackControls(view) {
 
   elements.stackMessage.hidden = !(crisis && !crisis.available && crisis.message);
   elements.stackMessage.textContent = crisis && crisis.message ? crisis.message : '';
+}
+
+/**
+ * Build the order-flow window switch from what the payload offers.
+ *
+ * Both the windows and the one the panel opens on come from the server, which
+ * only offers a window the run is long enough for, so the page holds no list of
+ * its own that could disagree with the numbers it was sent.
+ */
+function renderFlowWindowControl(view) {
+  const offered = offeredFlowWindows(view);
+  const selected = selectedFlowWindow(view);
+  fillSegmented(
+    elements.flowWindow,
+    offered.map((option) => ({
+      value: String(option.bars),
+      label: flowWindowLabel(view, option),
+    })),
+    selected ? String(selected.bars) : ''
+  );
+  Array.from(elements.flowWindow.querySelectorAll('button')).forEach((button) => {
+    const option = offered.find((entry) => String(entry.bars) === button.dataset.value);
+    button.title =
+      option && option.steps > 1
+        ? `Add each strategy's net flow over ${flowWindowLabel(view, option)} into one bar`
+        : 'One bar per step, as traded';
+  });
+  syncFlowWindowGroup(view);
+}
+
+/** Show the flow-window switch only while a flow row is on screen for it to change. */
+function syncFlowWindowGroup(view) {
+  const flowShown =
+    offeredFlowWindows(view).length > 1 &&
+    availableStackRows(view).some((row) => row.key === 'flow') &&
+    !state.hiddenRows.has('flow');
+  elements.flowWindowGroup.hidden = !flowShown;
 }
 
 /** Name what one observation of the run's x-axis is, for wording about windows. */
@@ -1933,12 +2945,24 @@ function drawDistributionChart(distribution, assets) {
   );
 }
 
+//: The three series of the autocorrelation chart. The marker symbol is what tells a
+//: series apart when more than one is drawn, because a stem cannot be dashed.
 const ACF_SERIES = [
-  { key: 'raw', label: 'Raw returns', colour: '--series-raw', dash: 'solid' },
-  { key: 'absolute', label: 'Absolute returns', colour: '--series-absolute', dash: 'dot' },
-  { key: 'squared', label: 'Squared returns', colour: '--series-squared', dash: 'dash' },
+  { key: 'raw', label: 'Raw returns', colour: '--series-raw', symbol: 'circle' },
+  { key: 'absolute', label: 'Absolute returns', colour: '--series-absolute', symbol: 'square' },
+  { key: 'squared', label: 'Squared returns', colour: '--series-squared', symbol: 'diamond' },
 ];
 
+/**
+ * Draw the autocorrelation function as stems.
+ *
+ * Lags are whole numbers, so the function exists only at them; a line joining
+ * the markers would claim values in between. Each series is a stem from zero to its
+ * value at every lag, with a marker on the end that carries the hover and the legend
+ * entry. The stems are a second trace in the same legend group, so clicking the legend
+ * hides both. The shaded band is the 95% interval for no autocorrelation, and gets a
+ * legend entry of its own so the grey is explained.
+ */
 function drawAutocorrelationChart(autocorrelation, assets, selection) {
   const target = document.getElementById('chart-autocorrelation');
   if (!autocorrelation.available) {
@@ -1954,26 +2978,59 @@ function drawAutocorrelationChart(autocorrelation, assets, selection) {
     assets.names.forEach((name, index) => {
       const entry = autocorrelation.assets[name];
       if (!entry || !entry.available) return;
+      // Colour identifies the market when there is more than one, and the series
+      // otherwise; the marker shape identifies the series whenever several are drawn.
+      const colour = multi ? assetColour(index) : cssValue(series.colour);
+      const group = `${name}-${series.key}`;
+      const stemX = [];
+      const stemY = [];
+      entry.lag.forEach((lag, position) => {
+        const value = entry[series.key][position];
+        if (value === null || value === undefined) return;
+        stemX.push(lag, lag, null);
+        stemY.push(0, value, null);
+      });
+      traces.push({
+        x: stemX,
+        y: stemY,
+        type: 'scatter',
+        mode: 'lines',
+        line: { color: colour, width: 1.4 },
+        hoverinfo: 'skip',
+        showlegend: false,
+        legendgroup: group,
+      });
       traces.push({
         x: entry.lag,
         y: entry[series.key],
         name: multi ? `${name} ${series.label.toLowerCase()}` : series.label,
         type: 'scatter',
-        mode: 'lines+markers',
-        marker: { size: 4 },
-        line: {
-          // Colour identifies the market when there is more than one, and the
-          // series otherwise; the dash always identifies the series.
-          color: multi ? assetColour(index) : cssValue(series.colour),
-          width: 1.4,
-          dash: chosen.length > 1 ? series.dash : 'solid',
-        },
+        mode: 'markers',
+        marker: { size: 6, color: colour, symbol: chosen.length > 1 ? series.symbol : 'circle' },
+        legendgroup: group,
       });
     });
   });
 
   const band = autocorrelation.confidence_band;
+  if (band) {
+    // A trace with no points, for the legend alone: the shape below is the band itself.
+    traces.push({
+      x: [null],
+      y: [null],
+      name: '95% band, no autocorrelation',
+      type: 'scatter',
+      mode: 'lines',
+      line: { color: withAlpha(cssValue('--text-faint'), 0.35), width: 9 },
+      hoverinfo: 'skip',
+    });
+  }
   const layout = chartLayout('Lag', 'Autocorrelation', {
+    legend: LEGEND_ABOVE_PLOT,
+    // The series names are long ("alpha absolute returns"); the default would clip them.
+    hoverlabel: { namelength: -1 },
+    // The zero line is where every stem starts, so it is drawn stronger than the grid.
+    yaxis: { zerolinecolor: cssValue('--border-strong'), zerolinewidth: 1.2, hoverformat: '.3f' },
     shapes: band
       ? [
           {
@@ -2002,38 +3059,40 @@ function drawCrossAssetCharts(crossAsset) {
   // alpha and beta drawn in alpha's blue answers it wrongly. They take the
   // neutral series tone instead, and the axis titles name the pair.
   const pairColour = cssValue('--series-returns');
-  const shapes = [];
-  if (crossAsset.configured_correlation !== null && crossAsset.configured_correlation !== undefined) {
-    shapes.push({
-      type: 'line',
-      xref: 'paper',
-      x0: 0,
-      x1: 1,
-      yref: 'y',
-      y0: crossAsset.configured_correlation,
-      y1: crossAsset.configured_correlation,
+  const traces = [
+    {
+      x: crossAsset.step,
+      y: crossAsset.rolling_correlation,
+      name: `Realised corr(${crossAsset.asset_a}, ${crossAsset.asset_b})`,
+      type: 'scatter',
+      mode: 'lines',
+      line: { color: pairColour, width: 1.3 },
+    },
+  ];
+  const configured = crossAsset.configured_correlation;
+  if (configured !== null && configured !== undefined && crossAsset.step.length) {
+    // The correlation the fundamentals were configured with is what the realised one is
+    // read against. It is a line with a legend entry rather than a bare shape, because
+    // nothing else on the page would say what the dashed line is; it goes first, so it
+    // lies beneath the data.
+    traces.unshift({
+      x: [crossAsset.step[0], crossAsset.step[crossAsset.step.length - 1]],
+      y: [configured, configured],
+      name: `Configured fundamental ρ = ${Number(configured.toFixed(3))}`,
+      type: 'scatter',
+      mode: 'lines',
       line: { color: cssValue('--series-fundamental'), width: 1.4, dash: 'dash' },
-      layer: 'below',
+      hoverinfo: 'skip',
     });
   }
 
   drawPlot(
     'chart-correlation',
-    [
-      {
-        x: crossAsset.step,
-        y: crossAsset.rolling_correlation,
-        name: `Realised corr(${crossAsset.asset_a}, ${crossAsset.asset_b})`,
-        type: 'scatter',
-        mode: 'lines',
-        line: { color: pairColour, width: 1.3 },
-      },
-    ],
+    traces,
     chartLayout('Step', `Rolling correlation (${crossAsset.window} steps)`, {
       height: 300,
+      legend: LEGEND_ABOVE_PLOT,
       yaxis: { range: [-1, 1] },
-      shapes,
-      showlegend: false,
     }),
     PLOT_CONFIG
   );
@@ -2094,10 +3153,14 @@ function drawAgentWealthChart(agents, protagonist) {
     };
   });
 
+  // A density per unit of wealth is tiny (about 2×10⁻⁴ for wealth in the tens of
+  // thousands), and Plotly's default would print its ticks with SI prefixes ("200µ").
+  // The exponent is written once, on the last tick, as a plotting package would.
   const layout = chartLayout('Final wealth', 'Density', {
     height: 300,
     hovermode: 'closest',
     legend: { orientation: 'h', y: 1.22, x: 0, font: { size: 11 } },
+    yaxis: { exponentformat: 'power', showexponent: 'last' },
   });
 
   /*
@@ -2584,6 +3647,7 @@ function renderVerdicts(cohort) {
     (card) => card.asset === null || card.asset === undefined || card.asset === asset
   );
   elements.verdictMessage.hidden = cards.length > 0;
+  renderCallout(elements.verdictShortfall, []);
   if (!cards.length) {
     elements.verdictMessage.textContent =
       'No robustness criteria could be evaluated for this selection.';
@@ -2592,10 +3656,26 @@ function renderVerdicts(cohort) {
     return;
   }
 
-  // The strip counts what is on screen, so it follows the market in focus.
   const seeds = cohort.seed_count === 1 ? '1 seed' : `${cohort.seed_count} seeds`;
   const minimum = cohort.verdict_minimum_seeds;
   const shortfall = minimum && cohort.seed_count < minimum ? minimum - cohort.seed_count : 0;
+  if (shortfall) {
+    // Below the minimum every criterion is "not available" by construction, so a
+    // table of them says nothing a sentence does not: name the shortfall and how
+    // to close it. The exported CSV still lists each criterion.
+    renderCallout(elements.verdictShortfall, [
+      `Robustness verdicts need at least ${minimum} seeds; this selection has ${seeds} ` +
+        `(${shortfall} more needed). With fewer, a coefficient of variation or a success ` +
+        'rate describes the sample rather than the model, so no verdict is given.',
+      'Replicate the experiment over more seeds, for example ' +
+        '`.venv/bin/python -m abm_analysis replicate --seeds 1:30`.',
+    ]);
+    elements.verdictSummary.innerHTML = '';
+    elements.verdictTable.innerHTML = '';
+    return;
+  }
+
+  // The strip counts what is on screen, so it follows the market in focus.
   const sample =
     `<span class="verdict-n">n = ${escapeHtml(seeds)}` +
     (minimum ? ` · min ${minimum}` : '') +
@@ -2670,6 +3750,30 @@ function renderVerdicts(cohort) {
     `<tbody>${body}</tbody></table>`;
 }
 
+/**
+ * Say what a condition's success rate is, in a headline and a line of detail.
+ *
+ * A rate resting on too few seeds is shown as the count it is — "1 of 1" — with no
+ * percentage and no verdict colour, because 100% of one run is a single draw, not a
+ * result. The server decides which conditions have enough seeds (`sufficient`); an
+ * older payload without the flag is treated as sufficient.
+ */
+function successRateText(entry, minimumSeeds) {
+  const counted = entry.successes !== null && entry.successes !== undefined;
+  if (!counted) return { headline: '—', detail: 'no runs' };
+  if (entry.sufficient === false) {
+    const noun = entry.runs === 1 ? 'run' : 'runs';
+    return {
+      headline: `${entry.successes} of ${entry.runs}`,
+      detail: `${noun} · a rate needs ${minimumSeeds}+ seeds`,
+    };
+  }
+  return {
+    headline: `${(entry.rate * 100).toFixed(0)}%`,
+    detail: `${entry.successes} of ${entry.runs} runs`,
+  };
+}
+
 function renderCohortFacts(cohort) {
   const asset = activeAsset(cohort);
   elements.cohortFactGrid.innerHTML = cohort.success_rates
@@ -2678,18 +3782,11 @@ function renderCohortFacts(cohort) {
       const blocks = cohort.conditions
         .map((condition) => {
           const entry = perAsset[condition.condition_id] || {};
-          const rate = entry.rate;
-          const percent = rate === null || rate === undefined
-            ? '—'
-            : `${(rate * 100).toFixed(0)}%`;
-          const detail =
-            entry.successes === null || entry.successes === undefined
-              ? 'no runs'
-              : `${entry.successes} of ${entry.runs} runs`;
+          const { headline, detail } = successRateText(entry, cohort.verdict_minimum_seeds);
           return (
             `<div class="fact-asset" data-verdict="${escapeHtml(entry.verdict || 'unavailable')}">` +
             `<span class="rate-condition">${escapeHtml(condition.label)}</span>` +
-            `<span class="rate-value">${escapeHtml(percent)}</span>` +
+            `<span class="rate-value">${escapeHtml(headline)}</span>` +
             `<span class="rate-detail">${escapeHtml(detail)}</span></div>`
           );
         })
@@ -3116,7 +4213,12 @@ function renderCohortForAsset(cohort) {
 function renderCohort(cohort) {
   state.cohort = cohort;
   state.mode = 'cohort';
-  state.cohortAsset = cohort.assets.names[0];
+  // A link names the market it was made on; otherwise the cohort opens on the first.
+  const linkedAsset = state.pendingCohortAsset;
+  state.pendingCohortAsset = null;
+  state.cohortAsset = cohort.assets.names.includes(linkedAsset)
+    ? linkedAsset
+    : cohort.assets.names[0];
 
   const conditions = cohort.condition_count === 1 ? '1 condition' : `${cohort.condition_count} conditions`;
   const seeds = cohort.seed_count === 1 ? '1 seed' : `${cohort.seed_count} seeds`;
@@ -3160,12 +4262,18 @@ function renderCohort(cohort) {
   showView('cohort');
 
   renderCohortForAsset(cohort);
+  renderSectionNav('cohort');
+  updateSidebarToggleLabel();
+  syncUrl();
 }
 
-async function loadCohort() {
+async function loadCohort(options = {}) {
   const paths = Array.from(state.selectedPaths);
   if (paths.length < 2) return;
 
+  state.cohortPaths = paths;
+  closeSidebarDrawer();
+  recordHistory(options.history, 'cohort');
   const generation = ++state.requestGeneration;
   showStatus(`Computing diagnostics for ${paths.length} runs…`, false);
 
@@ -3183,6 +4291,7 @@ async function loadCohort() {
     if (generation !== state.requestGeneration) return;
     showView('none');
     state.cohort = null;
+    state.pendingCohortAsset = null;
     showStatus(`Could not compare these runs: ${error.message}`, true);
   }
 }
@@ -3222,12 +4331,14 @@ function renderStudyList() {
       .join('');
 }
 
-async function selectStudy(path) {
+async function selectStudy(path, options = {}) {
   state.selectedStudy = path;
   state.selectedPath = null;
   state.mode = 'calibration';
   renderCatalogue();
   renderStudyList();
+  closeSidebarDrawer();
+  recordHistory(options.history, 'calibration');
   showStatus('Reading calibration study…', false);
 
   const generation = ++state.requestGeneration;
@@ -3243,6 +4354,59 @@ async function selectStudy(path) {
     state.calibration = null;
     showStatus(`Could not open this study: ${error.message}`, true);
   }
+}
+
+/**
+ * Mark the penalty floor on the search-progress chart.
+ *
+ * When no trial ever reproduced every stylised fact, each score carries a penalty
+ * of at least `minimum_penalty`. The dashed line is the best score with that floor
+ * taken off, so the gap between it and the best-so-far curve is the floor itself:
+ * the part of the plateau no parameter setting in the search could remove. Shapes
+ * do not take part in an axis's autorange and the line lies below every trial, so
+ * the axis range is widened to hold it.
+ */
+function calibrationProgressOverrides(view) {
+  const overrides = { height: 340 };
+  const decomposition = view.decomposition;
+  const floor = decomposition && decomposition.available ? decomposition.minimum_penalty : null;
+  const scores = view.progress.score.filter((value) => Number.isFinite(value));
+  const best = view.progress.best_so_far.filter((value) => Number.isFinite(value)).pop();
+  if (!(floor > 0) || best === undefined || !scores.length) return overrides;
+
+  const withoutFloor = best - floor;
+  const lowest = Math.min(withoutFloor, ...scores);
+  const highest = Math.max(...scores);
+  const padding = 0.05 * (highest - lowest || 1);
+  const colour = cssValue('--verdict-partial');
+  overrides.yaxis = { range: [lowest - padding, highest + padding] };
+  overrides.shapes = [
+    {
+      type: 'line',
+      xref: 'paper',
+      x0: 0,
+      x1: 1,
+      yref: 'y',
+      y0: withoutFloor,
+      y1: withoutFloor,
+      line: { color: colour, width: 1.5, dash: 'dash' },
+    },
+  ];
+  overrides.annotations = [
+    {
+      xref: 'paper',
+      x: 1,
+      xanchor: 'right',
+      yref: 'y',
+      y: withoutFloor,
+      yanchor: 'top',
+      yshift: -4,
+      text: `Best score without the ${floor.toLocaleString('en-GB')} penalty floor: ${withoutFloor.toFixed(2)}`,
+      showarrow: false,
+      font: { size: 11, color: colour },
+    },
+  ];
+  return overrides;
 }
 
 /** Draw every trial's score and the best score reached so far. */
@@ -3294,7 +4458,7 @@ function drawCalibrationProgress(view) {
   drawPlot(
     'chart-calibration-progress',
     traces,
-    chartLayout('Trial', 'Score (lower is better)', { height: 340 }),
+    chartLayout('Trial', 'Score (lower is better)', calibrationProgressOverrides(view)),
     PLOT_CONFIG
   );
   setTwin(
@@ -3464,8 +4628,8 @@ function renderCalibrationParameters(view) {
       hovermode: 'closest',
       showlegend: false,
     });
-    layout.xaxis = Object.assign({}, layout.xaxis, { nticks: 4, tickfont: { size: 10 } });
-    layout.yaxis = Object.assign({}, layout.yaxis, { range, nticks: 4, tickfont: { size: 10 } });
+    layout.xaxis = Object.assign({}, layout.xaxis, { nticks: 4, tickfont: { size: 11 } });
+    layout.yaxis = Object.assign({}, layout.yaxis, { range, nticks: 4, tickfont: { size: 11 } });
     drawPlot(`chart-param-${entry.key}`, traces, layout, PLOT_CONFIG);
   });
 
@@ -3578,6 +4742,8 @@ function renderCalibration(view) {
     )
     .join('');
   renderTiles(elements.calibrationMetrics, view.metrics);
+  renderCallout(elements.calibrationCautions, view.cautions);
+  elements.calibrationFooter.hidden = view.notes.length === 0;
   elements.calibrationFooter.innerHTML = view.notes.map(escapeHtml).join('<br>');
   setSegmented(elements.decompositionOrder, state.decompositionOrder);
 
@@ -3587,6 +4753,8 @@ function renderCalibration(view) {
   renderCalibrationParameters(view);
   renderCalibrationCandidates(view);
   drawCalibrationValidation(view);
+  renderSectionNav('calibration');
+  syncUrl();
 }
 
 /* --------------------------------------------------------------- toggles */
@@ -3605,6 +4773,8 @@ function wireSegmented(container, onChange, isReady) {
     if (!button || !button.dataset.value || !ready()) return;
     setSegmented(container, button.dataset.value);
     onChange(button.dataset.value);
+    // Every segmented control is a setting that the address bar records.
+    syncUrl();
   });
 }
 
@@ -3612,11 +4782,27 @@ function wireSegmented(container, onChange, isReady) {
 
 /** Reset the per-run defaults, which depend on how many markets the run has. */
 function applyRunDefaults(view) {
+  // Each run opens on the flow window the server recommends for its length.
+  state.flowWindowBars = null;
   state.priceScale = view.assets.count > 1 ? 'indexed' : 'level';
   state.acfSeries = view.assets.count > 1 ? 'absolute' : 'all';
   state.focusAsset = view.assets.names.includes(view.assets.primary)
     ? view.assets.primary
     : view.assets.names[0];
+
+  // A link opens a run with the settings it was made with, not the defaults. They
+  // are applied once, here, after the defaults they replace; each is checked against
+  // what this run offers, and anything it does not offer keeps the default.
+  const linked = state.pendingRunView;
+  state.pendingRunView = null;
+  if (linked) {
+    if (URL_SCALES.includes(linked.priceScale)) state.priceScale = linked.priceScale;
+    if (URL_ACF_SERIES.includes(linked.acfSeries)) state.acfSeries = linked.acfSeries;
+    if (linked.focusAsset && view.assets.names.includes(linked.focusAsset)) {
+      state.focusAsset = linked.focusAsset;
+    }
+    if (Number.isFinite(linked.flowWindowBars)) state.flowWindowBars = linked.flowWindowBars;
+  }
   setSegmented(elements.priceScale, state.priceScale);
   setSegmented(elements.acfSeries, state.acfSeries);
 }
@@ -3630,12 +4816,15 @@ function applyRunDefaults(view) {
 function drawRun(view) {
   state.view = view;
 
+  elements.runTitle.textContent = runHeadingText(view);
   elements.runId.textContent = view.run_id;
   renderProvenance(view.identity, view);
   renderParameters(view.parameters);
   renderAssetLegend(view.assets);
   renderStylisedFacts(view.stylised_facts, view.assets);
+  renderFactNotes(view);
   renderMetricGroups(view.metric_groups, view.assets);
+  elements.tablesSection.open = state.tablesOpen;
   renderFooter(view);
 
   showView('run');
@@ -3647,6 +4836,8 @@ function drawRun(view) {
   renderCrossAsset(view.cross_asset);
   renderProtagonist(view.protagonist);
   renderAgents(view.agents, view.protagonist);
+  renderSectionNav('run');
+  syncUrl();
 }
 
 function renderRun(view) {
@@ -3660,15 +4851,26 @@ function redrawStrategyViews() {
   const view = state.view;
   redrawStackScope(view);
   drawCounterpartyChart(view);
-  if (view.agents.available) drawAgentWealthChart(view.agents, view.protagonist);
+  if (view.agents.available) {
+    renderAgentTable(view.agents);
+    drawAgentWealthChart(view.agents, view.protagonist);
+  }
 }
 
-async function selectRun(path) {
+/**
+ * Open a run. `options.history` says how the address bar follows: 'push' (the
+ * default) adds a history entry, so Back returns to the previous view, 'replace'
+ * rewrites the current one (a phase change, a first load), and 'none' leaves it
+ * alone (the address bar is what asked for this view).
+ */
+async function selectRun(path, options = {}) {
   state.selectedPath = path;
   state.selectedStudy = null;
   state.mode = 'run';
   renderCatalogue();
   renderStudyList();
+  closeSidebarDrawer();
+  recordHistory(options.history, 'run');
   showStatus('Computing diagnostics…', false);
 
   // Every request carries a generation. A cohort takes seconds and a cached run
@@ -3689,20 +4891,187 @@ async function selectRun(path) {
     if (generation !== state.requestGeneration) return;
     showView('none');
     state.view = null;
+    state.pendingRunView = null;
     showStatus(`Could not open this run: ${error.message}`, true);
   }
 }
 
 /** Re-run whichever view is on screen after a phase or price-column change. */
 function refreshActiveView() {
+  // A phase or price-column change is a setting on the view on screen, not a new
+  // place to go, so it rewrites the address-bar entry rather than adding one.
   if (state.mode === 'cohort' && state.cohort) {
-    loadCohort();
+    loadCohort({ history: 'replace' });
   } else if (state.selectedPath) {
-    selectRun(state.selectedPath);
+    selectRun(state.selectedPath, { history: 'replace' });
   }
 }
 
+/* --------------------------------------------------------------- URL state
+ *
+ * What is on screen is carried in `location.hash`: the run, cohort or study and the
+ * settings that decide what its charts show. A reload, a bookmark or a pasted link
+ * reopens the same view, Back and Forward move between the runs opened in turn, and
+ * a figure in the thesis can cite the exact view it came from. The hash is read at
+ * start-up and on Back/Forward, and written after every choice: opening something
+ * adds a history entry, changing a setting replaces the current one. */
+
+//: What the hash may say for the settings with a fixed vocabulary. Anything else in
+//: it is ignored rather than trusted, so a stale or hand-edited link degrades to the
+//: defaults instead of failing.
+const URL_PHASES = ['simulation', 'all', 'warmup'];
+const URL_GROUPINGS = ['family', 'label'];
+const URL_STRESS_DEFINITIONS = ['volatility', 'drawdown', 'either'];
+const URL_SCALES = ['level', 'indexed'];
+const URL_ACF_SERIES = ['all', 'raw', 'absolute', 'squared'];
+
+/** The hash parameters that describe one kind of page ('run', 'cohort' or 'calibration'). */
+function currentUrlParams(view) {
+  const params = new URLSearchParams();
+  if (view === 'calibration' && state.selectedStudy) {
+    params.set('view', 'study');
+    params.set('path', state.selectedStudy);
+    return params;
+  }
+  if (view === 'cohort' && state.cohortPaths.length) {
+    params.set('view', 'cohort');
+    state.cohortPaths.forEach((path) => params.append('path', path));
+    params.set('phase', state.phase);
+    params.set('price', state.priceColumn);
+    if (state.cohortAsset) params.set('asset', state.cohortAsset);
+    return params;
+  }
+  if (view === 'run' && state.selectedPath) {
+    params.set('view', 'run');
+    params.set('path', state.selectedPath);
+    params.set('phase', state.phase);
+    params.set('price', state.priceColumn);
+    params.set('grouping', state.strategyGrouping);
+    params.set('stress', state.stressDefinition);
+    if (state.focusAsset) params.set('asset', state.focusAsset);
+    params.set('scale', state.priceScale);
+    params.set('smooth', String(state.priceSmoothing));
+    params.set('avg', state.priceSmoothingMethod);
+    params.set('raw', state.showRawPrice ? '1' : '0');
+    // Left out while it is the server's recommendation, so a link follows the run.
+    if (state.flowWindowBars !== null) params.set('flow', String(state.flowWindowBars));
+    if (state.hiddenRows.size) params.set('hide', Array.from(state.hiddenRows).sort().join(','));
+    params.set('acf', state.acfSeries);
+    return params;
+  }
+  return null;
+}
+
+/** Write the hash for what is on screen, as a new history entry or in place of the current one. */
+function syncUrl({ push = false, view = state.mode } = {}) {
+  const params = currentUrlParams(view);
+  if (!params) return;
+  const hash = `#${params.toString()}`;
+  if (hash === window.location.hash) return;
+  window.history[push ? 'pushState' : 'replaceState'](null, '', hash);
+}
+
+/** Write the hash after opening something; `mode` is 'push' (the default), 'replace' or 'none'. */
+function recordHistory(mode = 'push', view = state.mode) {
+  if (mode === 'none') return;
+  syncUrl({ push: mode === 'push', view });
+}
+
+/** Read the view the hash names, or null when it names none this page can open. */
+function readUrlState() {
+  const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  const view = params.get('view');
+  const paths = params.getAll('path');
+  if (!['run', 'cohort', 'study'].includes(view) || !paths.length) return null;
+  if (view !== 'cohort' && paths.length !== 1) return null;
+  return { view, paths, params };
+}
+
+/**
+ * Put the hash's settings into the page's state, checking each one. The settings
+ * that every run render resets to its own defaults go into `pendingRunView`, which
+ * the render applies once after those defaults; the rest are set here and survive
+ * across runs as they always have.
+ */
+function applyUrlState(linked) {
+  const { view, params } = linked;
+  const phase = params.get('phase');
+  if (URL_PHASES.includes(phase)) {
+    state.phase = phase;
+    elements.phaseSelect.value = phase;
+  }
+  const price = params.get('price');
+  if (price && Array.from(elements.priceColumnSelect.options).some((o) => o.value === price)) {
+    state.priceColumn = price;
+    elements.priceColumnSelect.value = price;
+  }
+  if (view === 'cohort') {
+    state.pendingCohortAsset = params.get('asset');
+    return;
+  }
+  if (view !== 'run') return;
+
+  const grouping = params.get('grouping');
+  if (URL_GROUPINGS.includes(grouping)) {
+    state.strategyGrouping = grouping;
+    elements.strategyGrouping.value = grouping;
+  }
+  const stress = params.get('stress');
+  if (URL_STRESS_DEFINITIONS.includes(stress)) state.stressDefinition = stress;
+  // The renderers check these against what the run offers (its smoothing windows and
+  // kinds), so a value the run lacks falls back to the default.
+  if (params.has('smooth') && Number.isFinite(Number(params.get('smooth')))) {
+    state.priceSmoothing = Number(params.get('smooth'));
+  }
+  if (params.get('avg')) state.priceSmoothingMethod = params.get('avg');
+  if (params.has('raw')) state.showRawPrice = params.get('raw') !== '0';
+  state.hiddenRows = new Set((params.get('hide') || '').split(',').filter(Boolean));
+  state.pendingRunView = {
+    priceScale: params.get('scale'),
+    acfSeries: params.get('acf'),
+    focusAsset: params.get('asset'),
+    flowWindowBars: params.has('flow') ? Number(params.get('flow')) : null,
+  };
+}
+
+/** Open the view a hash names. A cohort restores its ticks so the sidebar agrees with the page. */
+function openLinkedView(linked, history) {
+  if (linked.view === 'study') return selectStudy(linked.paths[0], { history });
+  if (linked.view === 'cohort') {
+    state.selectedPaths = new Set(linked.paths);
+    renderCatalogue();
+    return loadCohort({ history });
+  }
+  return selectRun(linked.paths[0], { history });
+}
+
 async function initialise() {
+  trackStickyHeights();
+  trackContentLayout();
+  elements.sidebarToggle.addEventListener('click', () => {
+    setSidebarOpen(!elements.layout.classList.contains('is-sidebar-open'));
+  });
+  // One listener serves every page's navigator; the chips are rebuilt on each render.
+  document.addEventListener('click', (event) => {
+    const chip = event.target.closest('.nav-chip');
+    if (chip) goToSection(chip.dataset.target);
+  });
+  elements.tablesSection.addEventListener('toggle', () => {
+    state.tablesOpen = elements.tablesSection.open;
+    scheduleSectionSpy();
+    // Tables inside a closed disclosure have no width to measure until it opens.
+    refreshScrollCues();
+  });
+  window.addEventListener('scroll', scheduleSectionSpy, { passive: true });
+  window.addEventListener('resize', scheduleSectionSpy);
+  elements.copyRunId.addEventListener('click', () => {
+    copyText(elements.runId.textContent, elements.copyRunId, elements.runId);
+  });
+  elements.copyRunLink.addEventListener('click', () => {
+    // The link is the page's own address, so if copying is refused the address bar has it.
+    copyText(window.location.href, elements.copyRunLink, null, 'Copy from address bar');
+  });
+
   elements.phaseSelect.addEventListener('change', (event) => {
     state.phase = event.target.value;
     refreshActiveView();
@@ -3721,6 +5090,7 @@ async function initialise() {
   elements.strategyGrouping.addEventListener('change', (event) => {
     state.strategyGrouping = event.target.value;
     redrawStrategyViews();
+    syncUrl();
   });
   wireSegmented(elements.priceScale, (value) => {
     state.priceScale = value;
@@ -3743,6 +5113,7 @@ async function initialise() {
     syncSmoothingControls(state.view);
     drawMarketStack(state.view);
     renderSmoothingNote(state.view);
+    syncUrl();
   });
   wireSegmented(elements.stressDefinition, (value) => {
     state.stressDefinition = value;
@@ -3755,6 +5126,10 @@ async function initialise() {
     redrawStackScope(state.view);
     drawCounterpartyChart(state.view);
   });
+  wireSegmented(elements.flowWindow, (value) => {
+    state.flowWindowBars = Number(value);
+    drawMarketStack(state.view);
+  });
   elements.rowToggles.addEventListener('click', (event) => {
     const button = event.target.closest('button[data-row]');
     if (!button || !state.view) return;
@@ -3762,7 +5137,9 @@ async function initialise() {
     if (state.hiddenRows.has(key)) state.hiddenRows.delete(key);
     else state.hiddenRows.add(key);
     button.setAttribute('aria-pressed', String(!state.hiddenRows.has(key)));
+    syncFlowWindowGroup(state.view);
     drawMarketStack(state.view);
+    syncUrl();
   });
   wireSegmented(elements.flowMatrixMode, (value) => {
     state.flowMatrixMode = value;
@@ -3849,7 +5226,7 @@ async function initialise() {
     scheme.addEventListener('change', redrawForTheme);
   }
 
-  elements.cohortCompare.addEventListener('click', loadCohort);
+  elements.cohortCompare.addEventListener('click', () => loadCohort());
   elements.cohortClear.addEventListener('click', () => {
     state.selectedPaths.clear();
     renderCatalogue();
@@ -3888,11 +5265,23 @@ async function initialise() {
     return;
   }
 
-  // Open the most recent run so the dashboard is useful on load rather than
-  // asking for a click before showing anything.
-  const lastExperiment = state.catalogue.experiments[state.catalogue.experiments.length - 1];
-  const lastRun = lastExperiment.runs[lastExperiment.runs.length - 1];
-  selectRun(lastRun.path);
+  // Back and Forward re-open the view the hash names; they never add history entries.
+  window.addEventListener('popstate', () => {
+    const linked = readUrlState();
+    if (!linked) return;
+    applyUrlState(linked);
+    openLinkedView(linked, 'none');
+  });
+
+  // A link opens the view it names. Without one the most recently made run opens, so
+  // the dashboard is useful on load rather than asking for a click first.
+  const linked = readUrlState();
+  if (linked) {
+    applyUrlState(linked);
+    openLinkedView(linked, 'replace');
+    return;
+  }
+  selectRun(newestRun(state.catalogue).path, { history: 'replace' });
 }
 
 initialise();

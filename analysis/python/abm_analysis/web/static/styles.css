@@ -17,17 +17,27 @@
   --border-strong: #c6c2b8;
   --text: #1c1b19;
   --text-muted: #6b675f;
-  --text-faint: #8f8b82;
+  --text-faint: #6d6a64;
   --accent: #2f5d8a;
   --accent-soft: rgba(47, 93, 138, 0.1);
 
-  --verdict-supported: #2f7a4f;
+  /* The shadow a table's sticky first column casts over the columns that have
+   * scrolled beneath it. */
+  --edge-shadow: rgba(28, 27, 25, 0.3);
+
+  /* The verdict colours are text as well as borders: each is set on its own soft
+   * tint over the card (`--surface-muted`), the weakest background it meets. They
+   * were checked against that pairing and sit at 4.6:1 or better, above the 4.5:1
+   * WCAG AA asks of small text. `--text-faint` is held to the same bar on the page,
+   * the panel, the card and the accent-tinted emphasis rows and tiles, which are
+   * the lightest background text meets in the dark scheme. */
+  --verdict-supported: #2a6d46;
   --verdict-supported-soft: rgba(47, 122, 79, 0.12);
-  --verdict-partial: #a06a1c;
+  --verdict-partial: #835717;
   --verdict-partial-soft: rgba(160, 106, 28, 0.12);
   --verdict-not-supported: #a33a32;
   --verdict-not-supported-soft: rgba(163, 58, 50, 0.12);
-  --verdict-unavailable: #7b7770;
+  --verdict-unavailable: #64605b;
   --verdict-unavailable-soft: rgba(123, 119, 112, 0.12);
 
   /* Asset colours. --asset-1 equals the old single-series price colour, so a
@@ -93,6 +103,21 @@
 
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  /* Heights of the sticky chrome that every sticky element has to sit below. The
+   * page rewrites them from the real elements (`trackStickyHeights` in app.js)
+   * because the header wraps in a narrow window and the section navigator and the
+   * stack toolbar grow with their content; a fixed offset would leave one sticky
+   * element sliding under another. The values here are the wide-window ones, so the
+   * first paint is right before any script has run. */
+  --header-height: 57px;
+  --section-nav-height: 0px;
+  --stack-toolbar-height: 0px;
+  --sticky-top: calc(var(--header-height) + var(--section-nav-height));
+
+  /* Side padding of the content column, which the full-width navigator bar reaches
+   * back across; narrower in a small window. */
+  --content-gutter: 28px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -104,17 +129,18 @@
     --border-strong: #45484f;
     --text: #e8e6e3;
     --text-muted: #a3a09a;
-    --text-faint: #7c7973;
+    --text-faint: #9d9c97;
     --accent: #7aa9d6;
     --accent-soft: rgba(122, 169, 214, 0.14);
+    --edge-shadow: rgba(0, 0, 0, 0.6);
 
     --verdict-supported: #6cbb8b;
     --verdict-supported-soft: rgba(108, 187, 139, 0.16);
     --verdict-partial: #d8a557;
     --verdict-partial-soft: rgba(216, 165, 87, 0.16);
-    --verdict-not-supported: #e07b72;
+    --verdict-not-supported: #e5918a;
     --verdict-not-supported-soft: rgba(224, 123, 114, 0.16);
-    --verdict-unavailable: #9a968f;
+    --verdict-unavailable: #aba8a2;
     --verdict-unavailable-soft: rgba(154, 150, 143, 0.16);
 
     --asset-1: #7aa9d6;
@@ -131,7 +157,7 @@
     --condition-5: #d97a95;
     --condition-6: #a5aa66;
 
-    --protagonist: #ef79b4;
+    --protagonist: #f084ba;
     --protagonist-soft: rgba(239, 121, 180, 0.16);
 
     --series-fundamental: #d8a557;
@@ -240,19 +266,43 @@ h1, h2, h3 {
   white-space: nowrap;
 }
 
+/* Opens the run list as a drawer; shown only in a narrow window, where the list no
+ * longer has a column of its own. */
+.sidebar-toggle {
+  display: none;
+  align-items: center;
+  max-width: 100%;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 4px 10px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-toggle[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 /* ---------------------------------------------------------------- layout */
 
 .layout {
   display: grid;
   grid-template-columns: 290px minmax(0, 1fr);
   align-items: start;
-  min-height: calc(100vh - 57px);
+  min-height: calc(100vh - var(--header-height));
 }
 
 .sidebar {
   position: sticky;
-  top: 57px;
-  height: calc(100vh - 57px);
+  top: var(--header-height);
+  height: calc(100vh - var(--header-height));
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--border);
@@ -326,6 +376,17 @@ h1, h2, h3 {
   border-left-color: var(--accent);
 }
 
+/* A run is named by when it was made, with its settings on two quieter lines below.
+ * The raw run id encodes the same fields in a form nobody reads at a glance, so it
+ * is the tooltip, and the open run's heading keeps it beside a copy button. A run
+ * whose id carries no timestamp falls back to the id itself (`.run-button-id`). */
+.run-button-title {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .run-button-id {
   display: block;
   font-family: var(--font-mono);
@@ -345,7 +406,7 @@ h1, h2, h3 {
 /* --------------------------------------------------------------- content */
 
 .content {
-  padding: 24px 28px 64px;
+  padding: 24px var(--content-gutter) 64px;
   max-width: 1180px;
 }
 
@@ -380,9 +441,58 @@ h1, h2, h3 {
 }
 
 .run-heading h1 {
+  font-size: 20px;
+  overflow-wrap: anywhere;
+}
+
+/* The raw run id, beside the controls that copy it or the link to this view. */
+.run-id-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-top: 4px;
+}
+
+.run-id {
   font-family: var(--font-mono);
-  font-size: 18px;
-  word-break: break-all;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.link-button {
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.link-button:hover {
+  text-decoration-thickness: 2px;
+}
+
+/* A short flag beside a value, for something the reader should not miss. */
+.status-chip {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  vertical-align: 1px;
+}
+
+.status-chip.is-warning {
+  color: var(--verdict-partial);
+  background: var(--verdict-partial-soft);
+  border-color: var(--verdict-partial);
 }
 
 .run-provenance {
@@ -498,6 +608,171 @@ h1, h2, h3 {
   color: var(--text-muted);
 }
 
+/* Some statements change how the numbers beside them should be read: that a study
+ * is a snapshot of an older model, that no calibration trial ever reproduced every
+ * stylised fact, that a verdict could not be computed. They used to close the page
+ * in small print. A callout sets them next to the numbers they qualify, in the
+ * partial-verdict colour because they are cautions, not failures. */
+.callout {
+  margin: 0 0 18px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--verdict-partial);
+  border-radius: 0 6px 6px 0;
+  background: var(--verdict-partial-soft);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.callout[hidden] {
+  display: none;
+}
+
+.callout p {
+  margin: 0;
+}
+
+.callout p + p {
+  margin-top: 6px;
+}
+
+.callout code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+/* A standing remark under a panel's figures: quieter than a callout, because it
+ * qualifies every reading rather than warning about one. */
+.panel-note {
+  margin: 14px 0 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  max-width: 100ch;
+}
+
+/* ------------------------------------------------------- section navigation
+ *
+ * A page is long — a run is about eight screens — so each one opens with a row of
+ * chips that jump to its sections and mark the one in view. The row sticks just
+ * below the header (whose real height is `--header-height`) and reaches back across
+ * the content padding so nothing shows through at its sides. The chips are buttons,
+ * not links, because the URL hash carries the view's state and a link to `#section`
+ * would overwrite it. */
+
+.section-nav {
+  position: sticky;
+  top: var(--header-height);
+  z-index: 15;
+  display: flex;
+  gap: 6px;
+  margin: 0 calc(-1 * var(--content-gutter)) 18px;
+  padding: 8px var(--content-gutter);
+  overflow-x: auto;
+  /* The chips scroll sideways when they do not fit; the scrollbar would only add
+   * 15px of height to a bar that is always on screen. The chip of the section being
+   * read is kept in view by `updateSectionSpy`, and a clipped chip at the edge shows
+   * there are more. */
+  scrollbar-width: none;
+  background: var(--page-background);
+  border-bottom: 1px solid var(--border);
+}
+
+.section-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.section-nav[hidden] {
+  display: none;
+}
+
+.nav-chip {
+  flex: 0 0 auto;
+  font-family: inherit;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.nav-chip:hover {
+  color: var(--text);
+}
+
+.nav-chip[aria-current="location"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+/* Jumps land below the sticky header and navigator rather than under them. */
+.run-view > *,
+.cohort-view > *,
+.calibration-view > * {
+  scroll-margin-top: calc(var(--sticky-top) + 12px);
+}
+
+/* The metric tables sit behind a disclosure: they are the numbers to quote, but the
+ * verdict cards above already carry each fact's headline evidence, and three tables
+ * were about a screen of scrolling before the first chart. */
+.disclosure {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-bottom: 20px;
+}
+
+.disclosure > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  padding: 14px 20px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.disclosure > summary::before {
+  content: "▸";
+  color: var(--text-muted);
+  transition: transform 0.15s;
+}
+
+.disclosure[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.disclosure-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.disclosure-note {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.disclosure > section {
+  padding: 0 20px 6px;
+}
+
+.disclosure .panel {
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  padding-left: 0;
+  padding-right: 0;
+  margin-bottom: 0;
+}
+
 /* The protagonist panel. Marked with a left edge in his own colour so the eye
  * finds the one individual among panels that all describe aggregates, and so
  * the chips beside the heading read as belonging to him rather than to the
@@ -516,6 +791,14 @@ h1, h2, h3 {
   border-color: var(--protagonist);
   background: var(--protagonist-soft);
   color: var(--text);
+}
+
+/* The settings a panel was computed with, beside its heading: values the run was
+ * configured with rather than results it produced, so they are not tiles. */
+.panel-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 /* Segmented view switches. These only redraw an existing chart — they never
@@ -700,6 +983,17 @@ h1, h2, h3 {
   text-transform: uppercase;
   color: var(--text-muted);
   border-bottom: 1px solid var(--border-strong);
+  /* A heading wraps only when the table is wider than its panel, so a table that
+   * fits looks as it always did and one that does not loses the least width to its
+   * longest label ("Mean validation score") before it has to scroll. */
+  white-space: normal;
+  vertical-align: bottom;
+}
+
+/* The Table view of a chart has a column per series and long names for them, which
+ * would wrap into a tall heading; it is a table to scroll along, so they stay whole. */
+.twin-table .metric-table thead th {
+  white-space: nowrap;
 }
 
 .metric-table tbody tr:last-child td,
@@ -730,7 +1024,7 @@ h1, h2, h3 {
 .metric-source {
   display: inline-block;
   margin-left: 8px;
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text-faint);
@@ -750,15 +1044,75 @@ h1, h2, h3 {
 .agent-table td:first-child {
   font-family: var(--font-mono);
   font-size: 12.5px;
-  /* Keeps the colour dot on the same line as a long rule name. */
+  /* A long rule name may break after an underscore (the markup offers those places),
+   * so the label column gives up width before the table has to scroll sideways. */
+  white-space: normal;
+}
+
+/* The colour dot and the first part of the name, which never part. */
+.agent-table .label-start {
   white-space: nowrap;
+}
+
+/* A table wider than its panel scrolls sideways inside it, and by default says
+ * nothing about it while the row labels scroll away with the first column.
+ * `updateScrollCue` (app.js) marks such a table with `data-scrollable` and records
+ * which of its edges still has more beyond it. The rules below keep the first
+ * column, which holds the row labels, in view, fade the edge with more to come and
+ * shadow the first column once the table has moved. Everything is scoped to a
+ * table that actually scrolls, so one that fits is left exactly as it was. */
+.table-scroll[data-scrollable="true"] > table {
+  /* Collapsed borders stay with the table instead of travelling with a sticky cell. */
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.table-scroll[data-scrollable="true"] > table :is(th, td):first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  /* Opaque, because the other columns scroll beneath it. */
+  background: var(--surface);
+}
+
+/* The emphasised row's tint is translucent and lies on the row, so the opaque
+ * first cell has to carry the tint itself or the row would read as broken. */
+.table-scroll[data-scrollable="true"] > table tr.is-emphasis td:first-child {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface);
+}
+
+.table-scroll[data-scroll-start="false"] > table :is(th, td):first-child {
+  box-shadow: 1px 0 0 var(--border-strong), 10px 0 12px -8px var(--edge-shadow);
+}
+
+.table-scroll[data-scroll-end="false"] {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+}
+
+/* A table that scrolls can be focused, so the keyboard can scroll it. The outline
+ * is drawn inside the box because the fade above would clip one drawn outside. */
+.table-scroll[data-scrollable="true"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Says what the rows of the table beside it are, and how to change that. */
+.table-caption {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  max-width: 100ch;
 }
 
 /* ----------------------------------------------------------- metric grid */
 
+/* `balanceTileGrid` (app.js) reads the minimum width from here, so the script and
+ * the stylesheet cannot disagree about how many tiles fit on a row. */
 .metric-grid {
+  --tile-minimum-width: 160px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(var(--tile-minimum-width), 1fr));
   gap: 10px;
   margin-bottom: 18px;
 }
@@ -819,21 +1173,49 @@ h1, h2, h3 {
   max-width: 90ch;
 }
 
-@media (max-width: 860px) {
+/* Below about 1100px the page gives its width to the results.
+ *
+ * The header wraps to two lines here and to three in a small window, a sticky strip
+ * of 100 to 150px that, with the navigator and the readout, would take a third of the
+ * screen, so it scrolls away with the page instead; the sticky chrome under it then
+ * starts at the top (`--header-height` is set to 0). The run list, 290px of a window
+ * this narrow, becomes a drawer behind the header's Runs button, closed once a run is
+ * open so the results start at the top rather than below a block of navigation. The
+ * same width is where the market story's readout moves from a column to a strip. */
+@media (max-width: 1099px) {
+  .app-header {
+    position: static;
+  }
+
   .layout {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .sidebar {
+    display: none;
     position: static;
     height: auto;
-    max-height: 280px;
     border-right: 0;
     border-bottom: 1px solid var(--border);
   }
 
+  .layout.is-sidebar-open .sidebar {
+    display: flex;
+    max-height: 60vh;
+  }
+
+  .sidebar-toggle {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 860px) {
+  :root {
+    --content-gutter: 16px;
+  }
+
   .content {
-    padding: 18px 16px 48px;
+    padding: 18px var(--content-gutter) 48px;
   }
 
   .metric-table th:first-child,
@@ -1131,7 +1513,212 @@ h1, h2, h3 {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+/* The toolbar scopes every row, so with room to spare it stays in view while the
+ * reader scrolls down the stack. Below these sizes the sticky chrome — header,
+ * navigator and toolbar together — would take a third of a laptop screen, so the
+ * toolbar scrolls away with the rest of the page instead. */
+.stack-toolbar {
+  margin-bottom: 12px;
+}
+
+@media (min-width: 1100px) and (min-height: 760px) {
+  .stack-toolbar {
+    position: sticky;
+    top: var(--sticky-top);
+    z-index: 10;
+    margin: 0 -20px 12px;
+    padding: 8px 20px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+}
+
+/* The chart and the readout of the values under the pointer. The readout replaces
+ * Plotly's tooltip, a 22-line box that covered about three rows and printed raw
+ * numbers. Beside the chart it stays in view, below the sticky chrome, whichever row
+ * is being read; in a narrow window it sits above the chart as a few wrapped lines.
+ * The chart column is `minmax(0, 1fr)` so the plot can shrink to fit the grid. The
+ * chart sits in `.stack-main` because the Table and CSV controls are inserted beside
+ * the chart element, and they belong in its column, not in a grid cell of their own. */
+.stack-main {
+  min-width: 0;
+}
+
+.stack-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* In a narrow window the readout is a strip above the chart. It has a fixed height,
+ * so showing the values never moves the chart under the pointer (which would make the
+ * readout flicker), and scrolls inside itself if a run has more rows than fit. */
+.stack-readout {
+  order: -1;
+  height: 8.5em;
+  overflow-y: auto;
+  padding: 6px 0;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+@media (max-width: 1099px) and (min-height: 700px) {
+  .stack-readout {
+    position: sticky;
+    top: var(--sticky-top);
+    z-index: 5;
+  }
+}
+
+.readout-hint {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.readout-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-bottom: 8px;
+}
+
+.readout-step {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.readout-head .status-chip {
+  margin-left: 0;
+}
+
+.readout-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+}
+
+.readout-section {
+  flex-basis: 100%;
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.readout-section-note {
+  flex-basis: 100%;
+  margin-top: -2px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.readout-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.readout-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.readout-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+}
+
+.readout-values {
+  display: inline-flex;
   gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.readout-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.readout-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+@media (min-width: 1100px) {
+  .stack-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 248px;
+    gap: 16px;
+    align-items: start;
+  }
+
+  .stack-readout {
+    order: 0;
+    position: sticky;
+    top: calc(var(--sticky-top) + 8px);
+    z-index: 5;
+    height: auto;
+    max-height: calc(100vh - var(--sticky-top) - 24px);
+    padding: 0;
+    border-bottom: 0;
+    background: transparent;
+  }
+
+  .readout-body {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 3px;
+  }
+
+  .readout-item {
+    display: flex;
+    justify-content: space-between;
+  }
+}
+
+@media (min-width: 1100px) and (min-height: 760px) {
+  .stack-readout {
+    top: calc(var(--sticky-top) + var(--stack-toolbar-height) + 8px);
+    max-height: calc(100vh - var(--sticky-top) - var(--stack-toolbar-height) - 24px);
+  }
+}
+
+/* A switch whose buttons are bare quantities needs a word of its own, so a small
+ * caption sits in front of it and says what the quantities count. */
+.control-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.control-group[hidden] {
+  display: none;
+}
+
+/* A caption goes when its switch does: several switches hide themselves when the
+ * run gives them nothing to choose between, and an orphaned caption would name a
+ * control that is not there. */
+.control-group:has(> .segmented[hidden]) {
+  display: none;
+}
+
+.control-caption {
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .row-toggles {
@@ -1343,7 +1930,7 @@ h1, h2, h3 {
   width: auto;
 }
 
-@media (max-width: 860px) {
+@media (max-width: 1099px) {
   .study-list {
     max-height: none;
   }
